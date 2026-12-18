@@ -114,6 +114,7 @@ typedef struct {
     uint64_t arq_defer_wait_sum, arq_defer_wait_bins[6];
     uint64_t arq_cooldown_skip, arq_queue_skip, arq_retry_skip;
     struct { size_t len; uint64_t expires; int retry; unsigned char bytes[XT_HEADER + 2 + XT_MTU_MAX]; } queue[XT_QUEUE];
+    uint64_t session_retry_at;
     int active, routes, failed, probe_ok, pong;
 } Tunnel;
 static void arq_log(Tunnel *t, const char *event, const char *format, ...) {
@@ -221,7 +222,11 @@ static int new_session(Tunnel *t) {
     cfg.identity = t->cfg->identity; cfg.transport_id = id; cfg.transport_id_len = strlen(id);
     cfg.send = dtls_send; cfg.userdata = t; cfg.now_ms = t->now;
     t->dtls = xdtls_create(&cfg, error);
-    if (!t->dtls) { fprintf(stderr, "DTLS initialization failed: %s\n", error); return 0; }
+    if (!t->dtls) {
+        fprintf(stderr, "DTLS initialization failed: %s\n", *error ? error : "out of memory");
+        t->session_retry_at = t->now + 1000;
+        return 0;
+    }
     t->born = t->last_rx = t->last_tx = t->now;
     t->last_ready = t->last_ping = 0; t->records = 0;
     return 1;
@@ -234,7 +239,7 @@ static void udp_receive(xUdp *u, const char *data, size_t n, const xUdpAddress *
             (unsigned char)data[1] != 0xfe || ((unsigned char)data[2] != 0xff && (unsigned char)data[2] != 0xfd)) return;
         t->peer = *from;
         if (xt_allowed(t->cfg, ntohl(inet_addr(from->ip)))) { ++t->drops; ++t->drop_peer; return; }
-        if (!new_session(t)) { t->failed = 1; return; }
+        if (t->now < t->session_retry_at || !new_session(t)) return;
     }
     if (from->port != t->peer.port || strcmp(from->ip, t->peer.ip)) { ++t->drops; ++t->drop_peer; return; }
     if (xdtls_feed(t->dtls, data, n)) { ++t->drops; ++t->drop_dtls_input; }
@@ -488,13 +493,16 @@ static void arq_delivery_stats(Tunnel *t, const ArqRx *r) {
 }
 /* Ordering patience is shorter than repair retention. Passing a gap releases
  * later IP packets but leaves the gap eligible for late repair and receipt ACK. */
-static void arq_drain(Tunnel *t, uint32_t through) {
+static int arq_drain(Tunnel *t, uint32_t through) {
     Arq *a = t->arq;
-    if (!a || !t->dev) return;
+    if (!a || !t->dev) return 1;
     while (a->delivered < a->high) {
         uint32_t seq = a->delivered + 1;
         ArqRx *r = &a->rx[seq % ARQ_WINDOW];
-        if (r->seq != seq) { t->failed = 1; return; }
+        if (r->seq != seq) {
+            fprintf(stderr, "ARQ window mismatch: expected=%u actual=%u\n", seq, r->seq);
+            return 0;
+        }
         int forced = seq <= through;
         if (!r->received) {
             if (!forced && !r->expired && t->now-r->born < ARQ_ORDER_WAIT) break;
@@ -514,10 +522,11 @@ static void arq_drain(Tunnel *t, uint32_t through) {
         }
         a->delivered = seq;
     }
+    return 1;
 }
-static void arq_expire_remote(Tunnel *t, uint32_t cutoff) {
+static int arq_expire_remote(Tunnel *t, uint32_t cutoff) {
     Arq *a=t->arq;
-    if (cutoff<=a->peer_unavailable || cutoff>a->high) return;
+    if (cutoff<=a->peer_unavailable || cutoff>a->high) return 1;
     a->peer_unavailable=cutoff;
     unsigned count=0;
     for (unsigned i=0; i<ARQ_WINDOW; ++i) {
@@ -527,8 +536,9 @@ static void arq_expire_remote(Tunnel *t, uint32_t cutoff) {
     }
     a->schedule_dirty=1;
     arq_log(t,"remote_expired","unavailable_through=%u count=%u",cutoff,count);
-    arq_drain(t,0);
+    if (!arq_drain(t,0)) return 0;
     arq_timer_update(t);
+    return 1;
 }
 static int arq_advance(Tunnel *t, uint16_t wire, uint32_t *logical, int watermark) {
     Arq *a = t->arq;
@@ -538,7 +548,7 @@ static int arq_advance(Tunnel *t, uint16_t wire, uint32_t *logical, int watermar
          * safely. A new DTLS session resets both directions and rejects old data. */
         if (delta >= ARQ_WINDOW || a->high>=UINT32_MAX-delta) return -1;
         uint32_t seq = a->high+delta, previous=a->high;
-        if (seq >= ARQ_WINDOW) arq_drain(t, seq-ARQ_WINDOW);
+        if (seq >= ARQ_WINDOW && !arq_drain(t, seq-ARQ_WINDOW)) return -1;
         unsigned evicted=0;
         for (uint32_t i = a->high+1; i <= seq; ++i) {
             ArqRx *r = &a->rx[i % ARQ_WINDOW];
@@ -608,8 +618,7 @@ static int arq_store_packet(Tunnel *t, uint16_t wire, const void *ip, size_t len
     if (seq != t->arq->delivered+1) ++t->arq_order_waits;
     /* Buffered packets are received, even while delivery waits for a gap. */
     arq_receive(t, wire, 1);
-    arq_drain(t, 0);
-    return 1;
+    return arq_drain(t, 0) ? 1 : -1;
 }
 /* Only retain unserved requests blocked by local resources. A NACK inside
  * repair cooldown can predate receipt of the previous repair: retaining that
@@ -716,10 +725,10 @@ static void ping_tick(Tunnel *t) {
     put32(stamp,(uint32_t)(t->now>>32)); put32(stamp+4,(uint32_t)t->now);
     if (enqueue(t,PING,stamp,sizeof(stamp))) t->last_ping=t->now;
 }
-static void arq_tick(Tunnel *t) {
+static int arq_tick(Tunnel *t) {
     Arq *a = t->arq;
-    if (!a) return;
-    arq_drain(t, 0);
+    if (!a) return 1;
+    if (!arq_drain(t, 0)) return 0;
     arq_retry_deferred(t);
     if ((a->sent || a->high) && !a->mark_queued &&
         arq_mark_active(t) &&
@@ -727,19 +736,20 @@ static void arq_tick(Tunnel *t) {
         unsigned char mark[12]={0};
         if (enqueue(t, ARQ_MARK_STATE, mark, sizeof(mark))) a->mark_queued=1;
     }
-    if (!a->missing) { arq_timer_cancel(t,"no_gaps"); return; }
+    if (!a->missing) { arq_timer_cancel(t,"no_gaps"); return 1; }
     if (!a->timer || a->schedule_dirty || t->now>=a->nack_due) arq_timer_update(t);
-    if (!a->timer) return;
+    if (!a->timer) return 1;
     if (t->now >= a->nack_due && !a->timer_logged) {
         arq_log(t,"timer_expire","due_ms=%llu late_ms=%llu missing=%u queue=%u",
                 (unsigned long long)a->nack_due,(unsigned long long)(t->now-a->nack_due),a->missing,t->count);
         a->timer_logged=1;
     }
-    if (a->nack_queued || t->now < a->nack_due || t->count >= XT_QUEUE-2) return;
+    if (a->nack_queued || t->now < a->nack_due || t->count >= XT_QUEUE-2) return 1;
     unsigned char placeholder[2] = {0};
     if (enqueue(t, ARQ_NACK_PACKED, placeholder, sizeof(placeholder))) {
         a->nack_queued=1;
     }
+    return 1;
 }
 static int receive_messages(Tunnel *t) {
     unsigned char p[2048];
@@ -772,7 +782,11 @@ static int receive_messages(Tunnel *t) {
                 char error[256];
                 if (arq) {
                     t->arq = calloc(1, sizeof(*t->arq));
-                    if (!t->arq) { t->failed = 1; return 0; }
+                    if (!t->arq) {
+                        fputs("ARQ allocation failed\n", stderr);
+                        t->session_retry_at = t->now + 1000;
+                        return 0;
+                    }
                 }
                 if (!t->cfg->probe && !xt_device_set_mtu(t->dev, selected, error)) {
                     fprintf(stderr, "MTU: %s\n", error); t->failed = 1; return 0;
@@ -840,7 +854,7 @@ static int receive_messages(Tunnel *t) {
             }
             t->last_rx=t->now;
             arq_ack(t,ack);
-            arq_expire_remote(t,cutoff);
+            if (!arq_expire_remote(t,cutoff)) return 0;
             if (count) {
                 arq_log_batch(t,"nack_received",ids,count);
                 for (unsigned j=0; j<count; ++j) { ++t->arq_requests; arq_request(t,ids[j]); }
@@ -878,6 +892,7 @@ static int receive_messages(Tunnel *t) {
     return 1;
 }
 static void reset(Tunnel *t) {
+    if (!t->cfg->server) t->session_retry_at = t->now + 1000;
     if (t->arq) {
         arq_timer_cancel(t,"session_clear");
         arq_log(t,"session_clear","missing=%u queued=%u",t->arq->missing,t->count);
@@ -997,7 +1012,7 @@ int xt_run(const XtConfig *cfg) {
     Tunnel *t = calloc(1, sizeof(*t));
     if (!t) return 1;
     t->cfg = &effective; t->now = xt_now();
-    uint64_t start = t->now, retry_at = start;
+    uint64_t start = t->now;
     uint64_t stats_period = (uint64_t)cfg->stats_interval * 1000;
     uint64_t next_stats = start + stats_period;
     uint64_t next_gui_stats = start + 1000;
@@ -1041,25 +1056,29 @@ int xt_run(const XtConfig *cfg) {
 #endif
         t->now = xt_now();
         if (cfg->run_seconds && t->now-start >= (uint64_t)cfg->run_seconds*1000) { rc = cfg->probe && !t->probe_ok ? 1 : 0; break; }
-        if (!t->dtls && !cfg->server && t->now >= retry_at && !new_session(t)) { t->failed = 1; break; }
+        if (!t->dtls && !cfg->server && t->now >= t->session_retry_at) new_session(t);
         if (t->dtls) {
             int step = xdtls_step(t->dtls, t->now);
             if (step < 0 || t->now-t->last_rx > (t->active ? 60000u : 15000u) ||
                 t->now-t->born >= (uint64_t)cfg->session_seconds*1000 || t->records >= (1u<<24)) {
                 fprintf(stderr, "session reset: error=%d\n", xdtls_last_error(t->dtls));
-                reset(t); retry_at = t->now+1000;
+                reset(t);
             } else if (step == 1) {
                 if (!t->mtu_offer) {
                     size_t payload = xdtls_max_payload(t->dtls);
                     t->mtu_offer = xt_mtu_offer(payload >= 2 && cfg->arq ? payload-2 : payload, cfg->mtu_limit);
                     printf("MTU_OFFER dtls_payload=%zu header=%d ceiling=%u offer=%u\n",
                            payload, XT_HEADER+(cfg->arq ? 2 : 0), cfg->mtu_limit, t->mtu_offer); fflush(stdout);
-                    if (!t->mtu_offer) { fputs("DTLS payload too small for inner MTU\n", stderr); t->failed = 1; break; }
+                    if (!t->mtu_offer) {
+                        fputs("DTLS payload too small for inner MTU\n", stderr);
+                        reset(t);
+                        continue;
+                    }
                 }
                 if (!t->active && t->now-t->last_ready >= 1000) queue_ready(t);
                 /* Complete only the pending write before RX; submitting a new
                  * write here could block RX again even after recovery. */
-                if ((xdtls_write_pending(t->dtls) && !flush(t, 1)) || !receive_messages(t)) { reset(t); retry_at = t->now+1000; }
+                if ((xdtls_write_pending(t->dtls) && !flush(t, 1)) || !receive_messages(t)) { reset(t); }
                 else {
                     ping_tick(t);
                     if (t->active && !cfg->probe) {
@@ -1073,8 +1092,7 @@ int xt_run(const XtConfig *cfg) {
                             else { ++t->drops; ++t->drop_ip; }
                         }
                     }
-                    if (t->active) arq_tick(t);
-                    if (!flush(t, XT_QUEUE)) { reset(t); retry_at = t->now+1000; }
+                    if ((t->active && !arq_tick(t)) || !flush(t, XT_QUEUE)) reset(t);
                 }
             }
         }

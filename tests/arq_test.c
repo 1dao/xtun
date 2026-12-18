@@ -852,7 +852,22 @@ static void adaptive_feedback_test(void) {
     finish(&p);
     puts("PASS immediate fresh gaps, adaptive retries, immutable deadlines and real delivery wait accounting");
 }
+static void window_recovery_test(void) {
+    XtConfig cfg = {0};
+    cfg.mtu = XT_MTU;
+    Tunnel *t = calloc(1, sizeof(*t)); assert(t);
+    t->cfg = &cfg; t->dev = (XtDevice *)t; t->now = 10000;
+    t->arq = calloc(1, sizeof(Arq)); assert(t->arq);
+    t->arq->high = 1; /* Missing slot for the next logical sequence. */
+    assert(!arq_tick(t) && !t->failed);
+    reset(t);
+    assert(!t->failed && !t->arq && t->session_retry_at == 11000);
+    free(t);
+    puts("PASS ARQ window mismatch schedules session recovery");
+}
+
 int main(void) {
+    window_recovery_test();
     adaptive_feedback_test();
     unavailable_mark_test();
     mark_feedback_test();
