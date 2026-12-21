@@ -21,7 +21,7 @@ typedef struct {
     unsigned arq_log; /* opt-in event tracing; never logs payloads or keys */
     uint32_t address, peer_address, endpoint_address, dns_address;
     unsigned char key[32];
-    XtRoute routes[XT_MAX_ROUTES]; unsigned route_count;
+    XtRoute routes[XT_MAX_ROUTES]; unsigned route_count, peer_count;
     XtRoute local_networks[XT_MAX_ROUTES]; unsigned local_count;
 } XtConfig;
 int xt_parse_ip(const char *, uint32_t *);

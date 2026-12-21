@@ -7,7 +7,7 @@ not interoperate with WireGuard.
 
 ## Current scope
 
-- Windows 10/11 x64 and Linux x64, one tunnel and one peer per process.
+- Windows 10/11 x64 and Linux x64, one adapter per process and up to 16 clients per server.
 - IPv4 full tunneling by default on Windows clients, with configurable split routes
   and optional per-adapter DNS on Windows clients.
 - DTLS 1.2 restricted to ECDHE-PSK with ChaCha20-Poly1305 and X25519.
@@ -20,8 +20,8 @@ not interoperate with WireGuard.
   disable with `arq=0`).
 
 The initial command-line version requires administrator/root access to create
-adapters and routes. Service installation, automatic crash recovery, IPv6,
-multiple peers and seamless endpoint migration are not implemented.
+adapters and routes. Service installation, automatic crash recovery, IPv6
+and seamless endpoint migration are not implemented.
 The UDP address API currently accepts numeric IPv4 addresses only.
 
 ## Build
@@ -211,6 +211,30 @@ Start the server first, then the client, from an elevated/root terminal:
 
 After `READY`, ping the peer tunnel IP. In split mode, only configured routes
 are installed. Ctrl+C performs cleanup.
+
+### Multiple clients on one server
+
+Set these fields in server.cfg, keeping the existing port, identity and PSK.
+
+```ini
+address=10.77.0.1
+peer_address=10.77.0.2,10.77.0.3
+```
+
+Set client A's address to 10.77.0.2 and client B's to 10.77.0.3.
+Both use peer_address=10.77.0.1 and the same endpoint and credentials.
+Only use this mode with mutually trusted devices. Anyone holding the shared
+PSK can claim any free listed IP. An occupied IP stays reserved until the
+session closes or expires. Each session accepts only its claimed source IP.
+
+The server installs one /32 per listed IP on the shared adapter. With two
+or more addresses, MTU is fixed at 1280 and extra server-side routes are
+rejected. For Internet access, include each client IP in forwarding and NAT
+rules, including cleanup hooks. ARQ is negotiated separately per connection
+and allocates roughly 46 MiB per enabled session. Run
+`sudo python3 tests/multi_linux.py` to test isolated TUN devices on Linux.
+
+### Single-client LAN routing
 
 For LAN-to-LAN access, for example `192.168.1.0/24` behind the client and
 `10.10.0.0/16` behind the server, set `full_tunnel=false`,
@@ -480,10 +504,10 @@ session renewal. This is optional loss recovery, not a replacement for congestio
 control, path MTU discovery or application reliability. Enable only for measured
 comparisons; better video playback on a particular path is not yet established.
 
-The single server slot and its input queue are bounded. A candidate handshake
-is pinned to one source tuple for at most 15 seconds; DTLS cookies validate
-that tuple. This is not a hardened multi-client Internet-facing dispatcher:
-unauthenticated traffic can still contend for the single slot. A live session
+Each configured address adds one bounded session slot and input queue.
+A candidate handshake is pinned to one source tuple for up to 15 seconds.
+DTLS cookies validate that tuple. Unauthenticated traffic can still occupy
+free slots until timeout. A live session
 does not accept a changed source tuple. Reconnection uses a fresh handshake.
 
 Sessions renew after their configured lifetime or 2^24 sent application

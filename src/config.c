@@ -68,8 +68,30 @@ static int field_routes(const char *tag, const char *name, XtRoute *routes, unsi
     fprintf(stderr, "invalid config route list: %s\n", name);
     return 0;
 }
+/* The first peer_count routes are the server's authorized /32s. */
+static int read_peers(XtConfig *c, char *list) {
+    c->route_count = 0;
+    for (;;) {
+        char *comma = strchr(list, ',');
+        if (comma) *comma = 0;
+        while (*list == ' ' || *list == '\t') ++list;
+        size_t len = strlen(list);
+        while (len && (list[len-1] == ' ' || list[len-1] == '\t')) list[--len] = 0;
+        uint32_t ip;
+        if (c->route_count == XT_MAX_ROUTES || !xt_parse_ip(list, &ip) ||
+            ip == c->address || !ip || ip >= 0xe0000000u || xt_allowed(c, ip)) return 0;
+        c->routes[c->route_count++] = (XtRoute){ip, UINT32_MAX, 32};
+        if (!comma) break;
+        if (!c->server) return 0;
+        list = comma + 1;
+    }
+    c->peer_count = c->route_count;
+    c->peer_address = c->routes[0].network;
+    return 1;
+}
+
 static int read_fields(XtConfig *c, const char *tag) {
-    char local[64], peer[64];
+    char local[64], peer[XT_MAX_ROUTES * 18];
     uint32_t bind;
     if (!field_string(tag, "bind", c->bind_ip, sizeof(c->bind_ip), "0.0.0.0") ||
         !field_string(tag, "endpoint", c->remote_ip, sizeof(c->remote_ip), "") ||
@@ -88,8 +110,7 @@ static int read_fields(XtConfig *c, const char *tag) {
     if (c->mtu_limit && c->mtu_limit < XT_MTU) return 0;
     c->mtu = XT_MTU;
     if (!*c->identity || !*c->name || strlen(c->name) > 15 ||
-        !xt_parse_ip(local, &c->address) || !xt_parse_ip(peer, &c->peer_address) ||
-        c->address == c->peer_address || !xt_parse_ip(c->bind_ip, &bind) ||
+        !xt_parse_ip(local, &c->address) || !read_peers(c, peer) || !xt_parse_ip(c->bind_ip, &bind) ||
         (!c->server && !xt_parse_ip(c->remote_ip, &c->endpoint_address))) return 0;
     for (const char *p = c->name; *p; ++p)
         if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
@@ -115,10 +136,9 @@ static int read_fields(XtConfig *c, const char *tag) {
         !c->dns_address || c->dns_address >= 0xe0000000u ||
         c->dns_address == c->address || c->dns_address == c->endpoint_address)) return 0;
 
-    c->routes[0] = (XtRoute){c->peer_address, UINT32_MAX, 32}; c->route_count = 1;
     c->local_networks[0] = (XtRoute){c->address, UINT32_MAX, 32}; c->local_count = 1;
     const char *routes = xt_cfg_value(tag, "routes");
-    if ((c->full_tunnel && routes && *routes) ||
+    if (((c->full_tunnel || c->peer_count > 1) && routes && *routes) ||
         !field_routes(tag, "routes", c->routes, &c->route_count, 0) ||
         !field_routes(tag, "local_networks", c->local_networks, &c->local_count, 1)) return 0;
     return c->full_tunnel ||

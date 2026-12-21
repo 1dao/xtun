@@ -90,7 +90,17 @@ int xt_packet_valid(const XtConfig *c, const void *bytes, size_t n, int inbound)
         if ((local & c->local_networks[i].mask) == c->local_networks[i].network) local_allowed = 1;
     return local_allowed && xt_allowed(c, inbound ? src : dst);
 }
+typedef struct Tunnel Tunnel;
 typedef struct {
+    const XtConfig *config;
+    Tunnel *slots;
+    unsigned count, blocked;
+    int routes;
+} Listener;
+
+struct Tunnel {
+    Listener *listener;
+    int blocked;
     XtConfig *cfg;
     xUdp *udp;
     xUdpAddress peer;
@@ -116,7 +126,7 @@ typedef struct {
     struct { size_t len; uint64_t expires; int retry; unsigned char bytes[XT_HEADER + 2 + XT_MTU_MAX]; } queue[XT_QUEUE];
     uint64_t session_retry_at;
     int active, routes, failed, probe_ok, pong;
-} Tunnel;
+};
 static void arq_log(Tunnel *t, const char *event, const char *format, ...) {
     if (!t->cfg->arq_log) return;
     printf("ARQ_EVENT unix=%lld mono_ms=%llu side=%s session=%llu event=%s ",
@@ -209,10 +219,22 @@ static void arq_timer_update(Tunnel *t) {
     }
     a->timer=1; a->nack_due=due;
 }
+/* A shared socket must stay watched while any session needs a retry. */
+static int writable_interest(Tunnel *t, int blocked) {
+    Listener *l = t->listener;
+    if (!l) return xudp_wait_writable(t->udp, blocked);
+    if (t->blocked != blocked) {
+        if (blocked) ++l->blocked;
+        else --l->blocked;
+        t->blocked = blocked;
+    }
+    return xudp_wait_writable(t->udp, l->blocked != 0);
+}
+
 static int dtls_send(void *p, const unsigned char *data, size_t n) {
     Tunnel *t = p; int error;
     int rc = xudp_sendto(t->udp, data, n, &t->peer, &error);
-    if (xudp_wait_writable(t->udp, rc == XUDP_WOULD_BLOCK) != XUDP_OK) return XDTLS_ERROR;
+    if (writable_interest(t, rc == XUDP_WOULD_BLOCK) != XUDP_OK) return XDTLS_ERROR;
     return rc == XUDP_OK ? (int)n : rc == XUDP_WOULD_BLOCK ? XDTLS_AGAIN : XDTLS_ERROR;
 }
 static int new_session(Tunnel *t) {
@@ -233,18 +255,35 @@ static int new_session(Tunnel *t) {
 }
 static void udp_receive(xUdp *u, const char *data, size_t n, const xUdpAddress *from, void *p) {
     Tunnel *t = p; (void)u;
+    Listener *l = t->listener;
+    if (l) {
+        Tunnel *slot = NULL;
+        for (unsigned i = 0; i < l->count; ++i) {
+            Tunnel *candidate = &l->slots[i];
+            if (!candidate->dtls) {
+                if (!slot && candidate->session_retry_at <= t->now) slot = candidate;
+            } else if (from->port == candidate->peer.port && !strcmp(from->ip, candidate->peer.ip)) {
+                slot = candidate;
+                break;
+            }
+        }
+        if (!slot) { ++t->drops; ++t->drop_peer; return; }
+        t = slot;
+    }
     if (!t->dtls) {
-        /* Only a plausible DTLS handshake can occupy the single bounded slot. */
         if (!t->cfg->server || n < 13 || (unsigned char)data[0] != 22 ||
             (unsigned char)data[1] != 0xfe || ((unsigned char)data[2] != 0xff && (unsigned char)data[2] != 0xfd)) return;
         t->peer = *from;
-        if (xt_allowed(t->cfg, ntohl(inet_addr(from->ip)))) { ++t->drops; ++t->drop_peer; return; }
+        uint32_t outer;
+        if (!xt_parse_ip(from->ip, &outer) || xt_allowed(l ? l->config : t->cfg, outer)) {
+            ++t->drops; ++t->drop_peer; return;
+        }
         if (t->now < t->session_retry_at || !new_session(t)) return;
     }
     if (from->port != t->peer.port || strcmp(from->ip, t->peer.ip)) { ++t->drops; ++t->drop_peer; return; }
     if (xdtls_feed(t->dtls, data, n)) { ++t->drops; ++t->drop_dtls_input; }
     /* Stop this receive pass as soon as the downstream queue is full. */
-    if (!xdtls_input_space(t->dtls)) xudp_pause_read(t->udp);
+    if (!l && !xdtls_input_space(t->dtls)) xudp_pause_read(t->udp);
 }
 static void udp_error(xUdp *u, int error, bool fatal, void *p) {
     (void)u;
@@ -751,6 +790,22 @@ static int arq_tick(Tunnel *t) {
     }
     return 1;
 }
+/* Only authenticated READY frames can claim an address. Narrow the
+ * session's packet filter to that /32 in both directions. */
+static int claim_peer(Tunnel *t, uint32_t ip) {
+    Listener *l = t->listener;
+    if (!l || t->peer_offer) return ip == t->cfg->peer_address;
+    if (!xt_allowed(l->config, ip)) return 0;
+    for (unsigned i = 0; i < l->count; ++i) {
+        Tunnel *other = &l->slots[i];
+        if (other->peer_offer && other->cfg->peer_address == ip) return 0;
+    }
+    t->cfg->peer_address = ip;
+    t->cfg->routes[0] = (XtRoute){ip, UINT32_MAX, 32};
+    t->cfg->route_count = 1;
+    return 1;
+}
+
 static int receive_messages(Tunnel *t) {
     unsigned char p[2048];
     for (unsigned i = 0; i < 64; ++i) {
@@ -762,7 +817,7 @@ static int receive_messages(Tunnel *t) {
         }
         size_t n = (size_t)rc-XT_HEADER;
         if (p[1] == READY) {
-            if (n != 16 || be32(p+8) != t->cfg->peer_address || be32(p+12) != t->cfg->address ||
+            if (n != 16 || !claim_peer(t, be32(p+8)) || be32(p+12) != t->cfg->address ||
                 p[20] != 1 || p[21] > 1 || p[22] > 1 || p[23]) {
                 fputs("peer tunnel parameters mismatch\n", stderr); return 0;
             }
@@ -788,16 +843,22 @@ static int receive_messages(Tunnel *t) {
                         return 0;
                     }
                 }
-                if (!t->cfg->probe && !xt_device_set_mtu(t->dev, selected, error)) {
+                if (!t->listener && !t->cfg->probe && !xt_device_set_mtu(t->dev, selected, error)) {
                     fprintf(stderr, "MTU: %s\n", error); t->failed = 1; return 0;
                 }
                 t->cfg->mtu = selected;
-                if (!t->cfg->probe && !t->routes) {
+                int *installed = t->listener ? &t->listener->routes : &t->routes;
+                if (!t->cfg->probe && !*installed) {
                     char error[256];
-                    if (!xt_device_routes(t->dev, t->cfg, error)) { fprintf(stderr, "routes: %s\n", error); t->failed = 1; return 0; }
-                    t->routes = 1;
+                    if (!xt_device_routes(t->dev, t->listener ? t->listener->config : t->cfg, error)) { fprintf(stderr, "routes: %s\n", error); t->failed = 1; return 0; }
+                    *installed = 1;
                 }
                 t->active = 1;
+                if (t->listener) {
+                    uint32_t ip = t->cfg->peer_address;
+                    printf("PEER slot=%u address=%u.%u.%u.%u\n",
+                           (unsigned)(t - t->listener->slots), ip>>24, (ip>>16)&255, (ip>>8)&255, ip&255);
+                }
                 arq_log(t,"session_ready","enabled=%u mtu=%u",arq,selected);
                 printf("READY %s mtu=%u local_offer=%u peer_offer=%u arq=%u\n", xdtls_suite(t->dtls),
                        selected, t->mtu_offer, t->peer_offer, arq); fflush(stdout);
@@ -899,7 +960,7 @@ static void reset(Tunnel *t) {
     }
     xdtls_close(t->dtls); xdtls_destroy(t->dtls); t->dtls = NULL;
     /* Also cancel a wakeup armed by the best-effort close_notify. */
-    (void)xudp_wait_writable(t->udp, false);
+    (void)writable_interest(t, 0);
     t->count = t->head = 0; t->active = t->pong = 0;
     t->mtu_offer = t->peer_offer = t->mtu_selected = 0;
     t->peer_arq = 0; free(t->arq); t->arq = NULL;
@@ -949,6 +1010,18 @@ static void print_arq_stats(Tunnel *t) {
            (unsigned long long)t->arq_delivery_wait_bins[4],(unsigned long long)t->arq_delivery_wait_bins[5],
            ARQ_ADAPTIVE_FEEDBACK,t->arq ? arq_reorder_grace(t->arq) : ARQ_REORDER,
            t->arq ? arq_initial_feedback(t->arq) : ARQ_INITIAL);
+}
+static void print_session_stats(Tunnel *t, uint64_t device_drops) {
+    printf("STATS tx_packets=%llu rx_packets=%llu tx_bytes=%llu rx_bytes=%llu drops=%llu "
+        "drop_peer=%llu drop_dtls_input=%llu drop_tx_queue=%llu drop_frame=%llu "
+        "drop_ip=%llu drop_tun_write=%llu drop_device=%llu\n",
+        (unsigned long long)t->tx_packets, (unsigned long long)t->rx_packets,
+        (unsigned long long)t->tx_bytes, (unsigned long long)t->rx_bytes,
+        (unsigned long long)(t->drops + device_drops),
+        (unsigned long long)t->drop_peer, (unsigned long long)t->drop_dtls_input,
+        (unsigned long long)t->drop_tx_queue, (unsigned long long)t->drop_frame,
+        (unsigned long long)t->drop_ip, (unsigned long long)t->drop_tun_write,
+        (unsigned long long)device_drops);
 }
 static void print_live_stats(Tunnel *t, uint64_t start) {
     xUdpStats udp = {0};
@@ -1006,12 +1079,78 @@ static int udp_buffer_size(SOCKET_T fd, int option, int request) {
     if (getsockopt(fd, SOL_SOCKET, option, (char*)&value, &len) != 0) return 0;
     return value;
 }
+static void session_step(Tunnel *t) {
+    const XtConfig *cfg = t->cfg;
+    if (!t->dtls && !cfg->server && t->now >= t->session_retry_at) new_session(t);
+    if (t->dtls) {
+        int step = xdtls_step(t->dtls, t->now);
+        if (step < 0 || t->now-t->last_rx > (t->active ? 60000u : 15000u) ||
+            t->now-t->born >= (uint64_t)cfg->session_seconds*1000 || t->records >= (1u<<24)) {
+            fprintf(stderr, "session reset: error=%d\n", xdtls_last_error(t->dtls));
+            reset(t);
+        } else if (step == 1) {
+            if (!t->mtu_offer) {
+                size_t payload = xdtls_max_payload(t->dtls);
+                t->mtu_offer = xt_mtu_offer(payload >= 2 && cfg->arq ? payload-2 : payload, cfg->mtu_limit);
+                printf("MTU_OFFER dtls_payload=%zu header=%d ceiling=%u offer=%u\n",
+                       payload, XT_HEADER+(cfg->arq ? 2 : 0), cfg->mtu_limit, t->mtu_offer); fflush(stdout);
+                if (!t->mtu_offer) {
+                    fputs("DTLS payload too small for inner MTU\n", stderr);
+                    reset(t);
+                    return;
+                }
+            }
+            if (!t->active && (!t->listener || t->peer_offer) && t->now-t->last_ready >= 1000) queue_ready(t);
+            /* Complete only the pending write before RX; submitting a new
+             * write here could block RX again even after recovery. */
+            if ((xdtls_write_pending(t->dtls) && !flush(t, 1)) || !receive_messages(t)) { reset(t); }
+            else {
+                ping_tick(t);
+            }
+        }
+    }
+}
+
+static unsigned read_adapter(Tunnel *slots, unsigned count) {
+    unsigned char packet[65536];
+    unsigned total = 0;
+    while (total < XT_READ_BUDGET && (count > 1 || slots->count < XT_QUEUE-4)) {
+        int n = xt_device_read(slots->dev, packet, sizeof(packet));
+        if (n < 0) { slots->failed = 1; break; }
+        if (!n) break;
+        ++total;
+        Tunnel *target = NULL;
+        for (unsigned i = 0; i < count; ++i) {
+            Tunnel *peer = &slots[i];
+            if (!peer->active) continue;
+            if (count == 1 || (n >= 20 && peer->cfg->peer_address == be32(packet+16))) {
+                target = peer;
+                break;
+            }
+        }
+        if (target && xt_packet_valid(target->cfg, packet, (size_t)n, 0))
+            enqueue(target, DATA, packet, (size_t)n);
+        else { ++slots->drops; ++slots->drop_ip; }
+    }
+    return total;
+}
+
 int xt_run(const XtConfig *cfg) {
     XtConfig effective = *cfg; effective.mtu = XT_MTU;
     cfg = &effective;
-    Tunnel *t = calloc(1, sizeof(*t));
-    if (!t) return 1;
-    t->cfg = &effective; t->now = xt_now();
+    /* One shared interface needs a stable MTU across connects and resets. */
+    unsigned count = cfg->server && cfg->peer_count > 1 ? cfg->peer_count : 1;
+    if (count > 1) effective.mtu_limit = XT_MTU;
+    Tunnel *t = calloc(count, sizeof(*t));
+    XtConfig *configs = calloc(count, sizeof(*configs));
+    if (!t || !configs) { free(t); free(configs); return 1; }
+    Listener listener = {cfg, t, count, 0, 0};
+    for (unsigned i = 0; i < count; ++i) {
+        configs[i] = effective;
+        t[i].cfg = &configs[i];
+        if (count > 1) t[i].listener = &listener;
+    }
+    t->now = xt_now();
     uint64_t start = t->now;
     uint64_t stats_period = (uint64_t)cfg->stats_interval * 1000;
     uint64_t next_stats = start + stats_period;
@@ -1043,6 +1182,10 @@ int xt_run(const XtConfig *cfg) {
         }
 #endif
     }
+    for (unsigned i = 1; i < count; ++i) {
+        t[i].udp = t->udp;
+        t[i].dev = t->dev;
+    }
     xUdpAddress bound; xudp_sockname(t->udp, &bound);
     printf("LISTEN %s:%u mode=%s%s udp_rcvbuf=%d udp_sndbuf=%d\n", bound.ip, bound.port,
            cfg->server ? "server" : "client", cfg->probe ? " probe" : "", rcvbuf, sndbuf); fflush(stdout);
@@ -1056,45 +1199,21 @@ int xt_run(const XtConfig *cfg) {
 #endif
         t->now = xt_now();
         if (cfg->run_seconds && t->now-start >= (uint64_t)cfg->run_seconds*1000) { rc = cfg->probe && !t->probe_ok ? 1 : 0; break; }
-        if (!t->dtls && !cfg->server && t->now >= t->session_retry_at) new_session(t);
-        if (t->dtls) {
-            int step = xdtls_step(t->dtls, t->now);
-            if (step < 0 || t->now-t->last_rx > (t->active ? 60000u : 15000u) ||
-                t->now-t->born >= (uint64_t)cfg->session_seconds*1000 || t->records >= (1u<<24)) {
-                fprintf(stderr, "session reset: error=%d\n", xdtls_last_error(t->dtls));
-                reset(t);
-            } else if (step == 1) {
-                if (!t->mtu_offer) {
-                    size_t payload = xdtls_max_payload(t->dtls);
-                    t->mtu_offer = xt_mtu_offer(payload >= 2 && cfg->arq ? payload-2 : payload, cfg->mtu_limit);
-                    printf("MTU_OFFER dtls_payload=%zu header=%d ceiling=%u offer=%u\n",
-                           payload, XT_HEADER+(cfg->arq ? 2 : 0), cfg->mtu_limit, t->mtu_offer); fflush(stdout);
-                    if (!t->mtu_offer) {
-                        fputs("DTLS payload too small for inner MTU\n", stderr);
-                        reset(t);
-                        continue;
-                    }
-                }
-                if (!t->active && t->now-t->last_ready >= 1000) queue_ready(t);
-                /* Complete only the pending write before RX; submitting a new
-                 * write here could block RX again even after recovery. */
-                if ((xdtls_write_pending(t->dtls) && !flush(t, 1)) || !receive_messages(t)) { reset(t); }
-                else {
-                    ping_tick(t);
-                    if (t->active && !cfg->probe) {
-                        unsigned char packet[65536];
-                        while (packets_read < XT_READ_BUDGET && t->count < XT_QUEUE-4) {
-                            int n = xt_device_read(t->dev, packet, sizeof(packet));
-                            if (n < 0) { t->failed = 1; break; }
-                            if (!n) break;
-                            ++packets_read;
-                            if (xt_packet_valid(cfg, packet, (size_t)n, 0)) enqueue(t, DATA, packet, (size_t)n);
-                            else { ++t->drops; ++t->drop_ip; }
-                        }
-                    }
-                    if ((t->active && !arq_tick(t)) || !flush(t, XT_QUEUE)) reset(t);
-                }
-            }
+        int can_read_tun = 0;
+        for (unsigned i = 0; i < count; ++i) {
+            Tunnel *peer = &t[i];
+            peer->now = t->now;
+            session_step(peer);
+            if (peer->failed) t->failed = 1;
+            if (peer->probe_ok) t->probe_ok = 1;
+            if (peer->active && peer->dev && peer->count < XT_QUEUE-4) can_read_tun = 1;
+        }
+        if (can_read_tun && !t->failed) packets_read = read_adapter(t, count);
+        for (unsigned i = 0; i < count; ++i) {
+            Tunnel *peer = &t[i];
+            if (peer->dtls && xdtls_ready(peer->dtls) &&
+                ((peer->active && !arq_tick(peer)) || !flush(peer, XT_QUEUE))) reset(peer);
+            if (peer->failed) t->failed = 1;
         }
         if (cfg->managed && t->now >= next_gui_stats) {
             printf("GUI_TRAFFIC elapsed_ms=%llu up=%llu down=%llu\n",
@@ -1104,18 +1223,20 @@ int xt_run(const XtConfig *cfg) {
             next_gui_stats = t->now + 1000;
         }
         if (stats_period && t->now >= next_stats) {
-            print_live_stats(t, start);
+            for (unsigned i = 0; i < count; ++i) {
+                if (count > 1) printf("SLOT %u ", i);
+                print_live_stats(&t[i], start);
+            }
             next_stats = t->now + stats_period;
         }
         if (cfg->probe && !cfg->server && t->probe_ok) { rc = 0; break; }
         /* Like the TUN backlog, leave UDP backlog upstream until there is
          * room. Reset sessions must also restore the listener. */
-        if ((!t->dtls || xdtls_input_space(t->dtls)) && xudp_resume_read(t->udp) != XUDP_OK) {
+        if ((count > 1 || !t->dtls || xdtls_input_space(t->dtls)) && xudp_resume_read(t->udp) != XUDP_OK) {
             fputs("cannot resume UDP reads\n", stderr);
             t->failed = 1;
             break;
         }
-        int can_read_tun = t->dev && t->active && t->count < XT_QUEUE-4;
         /* Read TUN in the main loop. Poll only needs to wake it, and
          * watching a readable TUN while backpressured would spin. */
         if (can_read_tun && !tun_watched) {
@@ -1137,16 +1258,11 @@ done:
     ;
     XtDeviceStats dev = xt_device_stats(t->dev);
     uint64_t device_drops = dev.oversize;
-    printf("STATS tx_packets=%llu rx_packets=%llu tx_bytes=%llu rx_bytes=%llu drops=%llu "
-        "drop_peer=%llu drop_dtls_input=%llu drop_tx_queue=%llu drop_frame=%llu "
-        "drop_ip=%llu drop_tun_write=%llu drop_device=%llu\n",
-        (unsigned long long)t->tx_packets, (unsigned long long)t->rx_packets,
-        (unsigned long long)t->tx_bytes, (unsigned long long)t->rx_bytes,
-        (unsigned long long)(t->drops + device_drops),
-        (unsigned long long)t->drop_peer, (unsigned long long)t->drop_dtls_input,
-        (unsigned long long)t->drop_tx_queue, (unsigned long long)t->drop_frame,
-        (unsigned long long)t->drop_ip, (unsigned long long)t->drop_tun_write,
-        (unsigned long long)device_drops);
+    for (unsigned i = 0; i < count; ++i) {
+        if (count > 1) printf("SLOT %u ", i);
+        print_session_stats(&t[i], i ? 0 : device_drops);
+        if (count > 1) print_arq_stats(&t[i]);
+    }
     xUdpStats udp_stats = {0};
     if (t->udp) xudp_get_stats(t->udp, &udp_stats);
     printf("UDP_STATS rx_datagrams=%llu tx_datagrams=%llu rx_oversize=%llu "
@@ -1154,15 +1270,19 @@ done:
         (unsigned long long)udp_stats.datagrams_received, (unsigned long long)udp_stats.datagrams_sent,
         (unsigned long long)udp_stats.dropped_oversize, (unsigned long long)udp_stats.receive_errors,
         (unsigned long long)udp_stats.send_errors, (unsigned long long)udp_stats.send_would_block);
-    print_arq_stats(t);
-    if (xdtls_ready(t->dtls) && t->active && !t->count) {
-        enqueue(t, CLOSE, NULL, 0); (void)flush(t, XT_QUEUE);
+    if (count == 1) print_arq_stats(t);
+    for (unsigned i = 0; i < count; ++i) {
+        Tunnel *peer = &t[i];
+        if (xdtls_ready(peer->dtls) && peer->active && !peer->count) {
+            enqueue(peer, CLOSE, NULL, 0); (void)flush(peer, XT_QUEUE);
+        }
+        reset(peer);
     }
     if (tun_watched) xpoll_del_event(xt_device_fd(t->dev), XPOLL_READABLE);
 #ifndef _WIN32
     if (hooks_started && !run_hook("PostDown", cfg->post_down, 0)) rc = 1;
 #endif
-    reset(t); xt_device_close(t->dev); xudp_destroy(t->udp); xpoll_uninit(); socket_cleanup();
+    free(configs); xt_device_close(t->dev); xudp_destroy(t->udp); xpoll_uninit(); socket_cleanup();
     xt_time_end();
     free(t); return rc;
 }

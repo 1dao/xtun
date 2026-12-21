@@ -30,6 +30,14 @@ def main():
             assert (result.returncode==0)==expected,(changes,result.stdout,result.stderr)
             assert original.decode() not in result.stdout+result.stderr
         check({},True)
+        peers = {"peer_address": "10.77.0.1, 10.77.0.3"}
+        check(peers, True, "server")
+        check(peers, False)
+        check(peers | {"routes":"192.168.0.0/24"}, False, "server")
+        for invalid in ("10.77.0.1,", "10.77.0.1,10.77.0.1", "10.77.0.1,10.77.0.2"):
+            check({"peer_address":invalid}, False, "server")
+        for count in (16, 17):
+            check({"peer_address":[f"10.77.1.{i+1}" for i in range(count)]}, count == 16, "server")
         check({"identity":None},True)
         check({"identity":None},True,"server")
         for mtu in (0, 1280, 1300, 1400): check({"mtu":mtu},True)
