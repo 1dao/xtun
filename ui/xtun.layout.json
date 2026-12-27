@@ -31,7 +31,7 @@
         },
         { "type": "button", "id": "add", "left": 117, "top": 18, "width": 26, "height": 26, "on_click": "add" },
         { "type": "tree", "id": "list", "left": 10, "top": 59, "right": 1, "bottom": 8, "radius": 4, "folders": false, "on_select": "list" },
-        { "type": "button", "id": "menu", "left": 166, "top": 68, "width": 24, "height": 26, "on_click": "menu" }
+        { "type": "button", "id": "menu", "width": 24, "height": 26, "on_click": "menu" }
       ]
     },
     { "type": "panel", "id": "divider", "left": 205, "top": 0, "width": 1, "bottom": 27, "color": "#DCE4E5" },
@@ -46,7 +46,7 @@
       "children": [
         { "type": "label", "id": "name", "left": 0, "top": 14, "right": 0, "height": 28, "size": 21, "color": "#182327" },
         { "type": "label", "id": "subtitle", "left": 0, "top": 44, "right": 115, "height": 18, "size": 11, "color": "#516167" },
-        { "type": "checkbox", "id": "autorun", "right": 1, "top": 42, "width": 93, "height": 24, "text": "开机启动" },
+        { "type": "checkbox", "id": "autorun", "size": 12, "right": 1, "top": 42, "width": 93, "height": 24, "text": "开机启动" },
         {
           "type": "panel",
           "id": "banner",
@@ -94,7 +94,7 @@
         {
           "type": "panel", "id": "logArea", "left": 0, "top": 330, "right": 0, "bottom": 7, "visible": false,
           "children": [
-            { "type": "checkbox", "id": "follow", "left": 0, "top": 0, "width": 100, "height": 20, "text": "跟随最新日志" },
+            { "type": "checkbox", "id": "follow", "size": 12, "left": 0, "top": 0, "width": 100, "height": 20, "text": "跟随最新日志" },
             { "type": "panel", "id": "copyBorder", "right": 0, "top": 0, "width": 77, "height": 20, "color": "#C2D0D1",
               "children": [
                 { "type": "button", "id": "copy", "left": 1, "top": 1, "right": 1, "bottom": 1, "on_click": "copy" }
@@ -102,7 +102,7 @@
             },
             { "type": "panel", "id": "outputBorder", "left": 0, "top": 26, "right": 0, "bottom": 0, "color": "#C2D0D1",
               "children": [
-                { "type": "edit", "id": "output", "left": 1, "top": 1, "right": 1, "bottom": 1, "mode": "read_only", "scrollbar": "auto" }
+                { "type": "tree", "id": "output", "left": 1, "top": 1, "right": 1, "bottom": 1, "size": 12, "row_height": 21, "overflow": "ellipsis", "color": "#FFFFFF" }
               ]
             }
           ]

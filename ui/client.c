@@ -2,7 +2,6 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
-#include <commctrl.h>
 #include "xui.h"
 #include "process.h"
 #include "tray.h"
@@ -72,7 +71,7 @@ static int profile_count, selected = -1, active = -1, pending = -1, failed = -1;
 static double elapsed_seconds(void) { return GetTickCount64() / 1000.0; }
 static char lines[LOG_LINES][LINE_SIZE], partial[LINE_SIZE];
 static unsigned next_line, partial_len;
-static bool log_dirty;
+static int pending_lines;
 static int line_count;
 static bool follow_log = true;
 static bool cleanup_failed;
@@ -102,7 +101,7 @@ static void traffic_caption(char *output, size_t size, const char *label, double
 }
 
 static void display_line(const char *line) {
-    log_dirty = true;
+    if (pending_lines < LOG_LINES) ++pending_lines;
     snprintf(lines[next_line], LINE_SIZE, "%s", line);
     next_line = (next_line + 1) % LOG_LINES;
     if (line_count < LOG_LINES) ++line_count;
@@ -297,7 +296,6 @@ int main(int argc, char **argv) {
     ui_log_close();
     ui_tray_remove();
     xui_window_destroy(window);
-    if (log_font) DeleteObject(log_font);
     if (ui_failed) return 1;
     return 0;
 }
