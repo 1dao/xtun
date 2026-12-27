@@ -36,6 +36,11 @@ MBED_SRCS := $(wildcard $(XNET_ROOT)/3rd/mbedtls3/library/*.c)
 MBED_OBJS := $(patsubst $(XNET_ROOT)/3rd/mbedtls3/library/%.c,$(BUILD)/mbed/%.o,$(MBED_SRCS))
 CORE_NAMES := xargs xudp xpoll xsock xlog xdaemon
 CORE_OBJS := $(addprefix $(BUILD)/core/,$(addsuffix .o,$(CORE_NAMES)))
+ifneq ($(OS),Windows_NT)
+# Compile and link with the target toolchain, including for cross builds.
+XUDP_HAVE_RECVMMSG := $(shell printf '%s\n' 'int main(void) { struct mmsghdr m = {0}; return recvmmsg(-1, &m, 1, MSG_DONTWAIT, 0); }' | $(CC) $(CPPFLAGS) $(CFLAGS) -include sys/socket.h -D_GNU_SOURCE -Werror=implicit-function-declaration -MF /dev/null -x c - $(LDFLAGS) $(LDLIBS) -o /dev/null 2>/dev/null && echo 1 || echo 0)
+$(BUILD)/core/xudp.o: CPPFLAGS += -DXUDP_HAVE_RECVMMSG=$(XUDP_HAVE_RECVMMSG)
+endif
 # GCC 4.8 advertises C11 in gnu11 mode but lacks _Thread_local. Compile
 # xlog as GNU C99 so its existing GNU __thread fallback is selected.
 # override also applies when RPM supplies CFLAGS on the command line.

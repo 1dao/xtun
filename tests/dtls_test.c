@@ -190,6 +190,7 @@ static void duplex_backpressure_test(void) {
     char error[XSOCK_ERR_LEN];
     xUdpConfig cfg = {0};
     /* Deliberately exceed the DTLS capacity within a single read callback. */
+    cfg.max_datagram = XDTLS_MAX_RECORD;
     cfg.recv_budget = XDTLS_RX_SLOTS * 2;
     cfg.on_datagram = bounded_input; cfg.userdata = &input;
     xUdp *receiver = xudp_bind("127.0.0.1", 0, &cfg, error);
@@ -205,6 +206,10 @@ static void duplex_backpressure_test(void) {
     for (int i = 0; i < 100 && input.received < XDTLS_RX_SLOTS; ++i) xpoll_poll(5);
     assert(input.received == XDTLS_RX_SLOTS && !input.rejected);
     assert(!xdtls_input_space(a.dtls));
+    xUdpStats burst;
+    xudp_get_stats(receiver, &burst);
+    printf("UDP burst: %u datagrams in %llu receive calls\n", XDTLS_RX_SLOTS,
+           (unsigned long long)burst.receive_calls);
     for (int i = 0; i < 2; ++i) {
         assert(xdtls_write(a.dtls, "pending", 7) == XDTLS_AGAIN);
         assert(xdtls_read(a.dtls, out, sizeof(out)) == XDTLS_AGAIN);
