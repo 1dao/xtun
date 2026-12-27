@@ -6,7 +6,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = Path(os.environ.get("XTUN_BIN", str(ROOT/"bin"/("xtun.exe" if os.name=="nt" else "xtun")))).resolve()
-COMMAND = [str(BIN)] + (["--tunnel-worker"] if BIN.name.lower() == "xtun-gui.exe" else [])
+COMMAND = [str(BIN)] + (["--tunnel-worker"] if BIN.name.lower() == "xtun_xui.exe" else [])
 
 def main():
     with tempfile.TemporaryDirectory(dir=ROOT/"build",prefix="config-") as folder:

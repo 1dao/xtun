@@ -45,26 +45,18 @@ Alternatively, on Windows with Visual Studio C++ x64 Build Tools installed:
 
 ```bat
 build.bat
-build.bat gui
 build.bat xui
 build.bat console
 build.bat test
 build.bat debug test
 ```
 
-Use `build.bat xui` or `mingw32-make xui` to build the experimental Windows
-client `bin/xtun-xui.exe` separately. Initialize it with
-`git submodule update --init 3rd/xui`. The executable embeds its layout and
-worker. Both GUIs share the working directory's configuration, log and
-Windows startup task. Run one at a time. Use `bin\xtun-xui.exe --smoke`
-to open and close a sample profile without connecting.
-
 By default this builds both the console program and the self-contained GUI.
-`gui` or `console` selects one, and `test` builds both and runs the C tests.
+`xui` (alias `gui`) or `console` selects one, and `test` builds both and runs the C tests.
 This uses MSVC, compiling core, mbedTLS and the GUI libraries
 from source and statically linking the C runtime (`/MT`, or `/MTd` in debug).
 The release executable needs no Visual C++ runtime installation. Intermediate
-files go under `build/msvc/`; outputs are `bin/xtun.exe` and `bin/xtun-gui.exe`.
+files go under `build/msvc/`; outputs are `bin/xtun.exe` and `bin/xtun_xui.exe`.
 The GUI can also use the MinGW build described below. Windows system DLLs
 are still required; the signed Wintun DLL is embedded in both executables.
 
@@ -95,24 +87,18 @@ Wintun distribution license (`bin/wintun-LICENSE.txt`) when distributing XTun.
 
 ## Windows desktop client
 
-The optional desktop client is written in C with raylib and raygui. Build it
-with MinGW-w64 using the raylib and raygui submodules:
+The Windows desktop client uses the xui C library. To build it with MinGW-w64:
 
 ```powershell
 git submodule update --init --recursive
-mingw32-make -j8 gui
+mingw32-make -j8 xui
 ```
 
-The default dependency paths are `3rd/raylib` and `3rd/raygui`. The build
-automatically compiles a static raylib library when it is missing. Windows
-executables use static compiler runtime linking (`-static`). `RAYLIB_ROOT`,
-`RAYGUI_ROOT` and `RAYLIB_STATIC` can override the dependency paths. Keep
-`xtun-gui.exe` and the third-party notices together when distributing
-the GUI. The tunnel engine, core networking and mbedTLS are linked directly into
-`xtun-gui.exe`; it does not require `xtun.exe`. Connections run in a hidden copy
+The build links `3rd/xui` statically and embeds the window layout. The tunnel engine, core networking and mbedTLS are linked directly into
+`xtun_xui.exe`; it does not require `xtun.exe`. Connections run in a hidden copy
 of the GUI executable, preserving pipe-based logging, graceful shutdown and
 cleanup when the parent exits. No additional window is opened for the worker.
-The GUI needs no Lua script or raygui DLL at runtime.
+Run `bin\xtun_xui.exe --smoke` to test startup with a sample profile without connecting.
 
 `make` still builds the separate console program (`xtun.exe` on Windows,
 `xtun` on Linux). Use `mingw32-make all gui` to build both Windows programs.
@@ -129,7 +115,7 @@ Launch the GUI from the directory where you keep `client.cfg`. For example,
 run this from the project root in PowerShell:
 
 ```powershell
-Start-Process .\bin\xtun-gui.exe -Verb RunAs -WorkingDirectory (Get-Location).Path
+Start-Process .\bin\xtun_xui.exe -Verb RunAs -WorkingDirectory (Get-Location).Path
 ```
 
 Use **+** beside the profile list to add a tagged connection to that

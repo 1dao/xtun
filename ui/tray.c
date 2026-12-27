@@ -60,8 +60,7 @@ int ui_tray_init(void *window, int chinese) {
     icon.uID = TRAY_ICON_ID;
     icon.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
     icon.uCallbackMessage = WM_TRAYICON;
-    /* GLFW's resource icon may be a class icon, so WM_GETICON can return NULL. */
-    icon.hIcon = (HICON)LoadImageW(GetModuleHandleW(NULL), L"GLFW_ICON", IMAGE_ICON,
+    icon.hIcon = (HICON)LoadImageW(GetModuleHandleW(NULL), L"XTUN_ICON", IMAGE_ICON,
                                   GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
                                   LR_SHARED);
     if (!icon.hIcon) icon.hIcon = (HICON)SendMessageW(tray_window, WM_GETICON, ICON_SMALL, 0);
@@ -87,4 +86,3 @@ void ui_tray_show(void) {
     if (IsIconic(tray_window)) ShowWindow(tray_window, SW_RESTORE);
     SetForegroundWindow(tray_window);
 }
-int ui_tray_visible(void) { return !tray_window || IsWindowVisible(tray_window); }

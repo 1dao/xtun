@@ -118,7 +118,7 @@ static bool open_xui(void) {
         return false;
     }
     SetWindowSubclass(owner, size_limit, 1, 0);
-    HICON icon = LoadIconW(GetModuleHandleW(NULL), L"GLFW_ICON");
+    HICON icon = LoadIconW(GetModuleHandleW(NULL), L"XTUN_ICON");
     SendMessageW(owner, WM_SETICON, ICON_BIG, (LPARAM)icon);
     style_window();
     caption("details", text[TXT_DETAILS]);
@@ -264,7 +264,7 @@ static enum Action update_xui(int admin, bool *log_open, enum Dialog *dialog, in
 
     const ProfileInfo *info = selected >= 0 ? &details[selected] : NULL;
     bool current = info && active == selected;
-    bool live = current && state == CONNECTED && GetTime() - traffic_received < 3;
+    bool live = current && state == CONNECTED && elapsed_seconds() - traffic_received < 3;
     position_menu();
     enable("menu", info && active < 0);
     caption("route", info ? mode(info) : "");

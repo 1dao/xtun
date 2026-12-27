@@ -192,12 +192,6 @@ int ui_admin(void) {
     }
     return admin;
 }
-int ui_font_path(char *path, size_t size, const char *font_name) {
-    UINT length = GetWindowsDirectoryA(path, (UINT)size);
-    if (!length || length >= size) return 0;
-    int written = snprintf(path + length, size - length, "\\Fonts\\%s", font_name);
-    return written > 0 && (size_t)written < size - length;
-}
 int ui_check_config(const char *path, const char *tag) {
     XtConfig config = {0};
     int ok = xt_load_config(&config, path, tag);

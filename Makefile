@@ -47,7 +47,7 @@ endif
 $(BUILD)/core/xlog.o: override CFLAGS += -std=gnu99
 APP_OBJS := $(addprefix $(BUILD)/app/,$(addsuffix .o,main config tunnel platform xdtls))
 TEST_APP_OBJS := $(filter-out $(BUILD)/app/main.o,$(APP_OBJS))
-.PHONY: all test clean gui clean-intermediates
+.PHONY: all test clean gui xui clean-intermediates
 all: $(BIN_DIR)/xtun$(EXT)
 ifeq ($(OS),Windows_NT)
 PLATFORM_TEST = $(BIN_DIR)/platform_windows_test.exe
@@ -90,54 +90,36 @@ $(BIN_DIR)/xtun$(EXT): $(APP_OBJS) $(CORE_OBJS) $(BUILD)/mbedtls.a $(WINTUN_RESO
 	$(CC) $(CFLAGS) $(LDFLAGS) $(APP_OBJS) $(CORE_OBJS) $(BUILD)/mbedtls.a $(WINTUN_RESOURCE) $(LDLIBS) -o $@
 -include $(wildcard $(BUILD)/core/*.d $(BUILD)/app/*.d $(BUILD)/mbed/*.d $(BUILD)/ui/*.d)
 ifeq ($(OS),Windows_NT)
-RAYLIB_ROOT ?= 3rd/raylib
-RAYGUI_ROOT ?= 3rd/raygui
-RAYLIB_STATIC ?= $(RAYLIB_ROOT)/src/libraylib.a
-$(RAYLIB_STATIC):
-	$(MAKE) -C "$(RAYLIB_ROOT)/src" PLATFORM=PLATFORM_DESKTOP RAYLIB_LIBTYPE=STATIC CC="$(CC)" AR="$(AR)"
 # Match the compiler's resource tool, even when clang64 precedes mingw64 in PATH.
 CC_TOOL_PATH := $(shell command -v $(CC))
 WINDRES ?= $(dir $(CC_TOOL_PATH))windres
-$(BUILD)/ui/xtun-icon.o: ui/xtun.rc ui/xtun.ico Makefile
-	@mkdir -p $(BUILD)/ui
-	"$(WINDRES)" -J rc -O coff -Iui -i ui/xtun.rc -o $@
 $(BUILD)/ui/xtun-main.o: src/main.c src/config.h src/xtun.h
 	@mkdir -p $(BUILD)/ui
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Dmain=xt_cli_main -c $< -o $@
-.PHONY: xui xui-lib
-xui: $(BIN_DIR)/xtun-xui.exe
+.PHONY: xui-lib
+gui xui: $(BIN_DIR)/xtun_xui.exe
 xui-lib:
 	$(MAKE) -C 3rd/xui bin/mingw/libxui_window.a
 $(BUILD)/ui/xui.o: ui/xui.rc ui/xtun.layout.json ui/xui.manifest ui/xtun.ico Makefile
 	@mkdir -p $(BUILD)/ui
 	"$(WINDRES)" -J rc -O coff -Iui -i ui/xui.rc -o $@
-$(BIN_DIR)/xtun-xui.exe: xui-lib ui/client.c ui/process.c ui/tray.c ui/client_config.c $(BUILD)/ui/xtun-main.o $(TEST_APP_OBJS) $(CORE_OBJS) $(BUILD)/mbedtls.a $(WINTUN_RESOURCE) $(BUILD)/ui/xui.o
+$(BIN_DIR)/xtun_xui.exe: xui-lib ui/client.c ui/process.c ui/tray.c ui/client_config.c $(BUILD)/ui/xtun-main.o $(TEST_APP_OBJS) $(CORE_OBJS) $(BUILD)/mbedtls.a $(WINTUN_RESOURCE) $(BUILD)/ui/xui.o
 	@mkdir -p $(BIN_DIR)
-	$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) $(LDFLAGS) -I3rd/xui -DXTUN_XUI -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -mwindows $(filter %.c %.o %.a,$^) 3rd/xui/bin/mingw/libxui_window.a -ld3d11 -ldxgi -ld2d1 -ldwrite -lshell32 -lgdi32 -lcomctl32 -ldwmapi -lole32 -luuid -lwindowscodecs $(LDLIBS) -o $@
-gui: $(BIN_DIR)/xtun-gui.exe $(BIN_DIR)/raygui-notices.txt
-$(BIN_DIR)/xtun-gui.exe: ui/client.c ui/process.c ui/process.h ui/tray.c ui/tray.h ui/client_config.c ui/client_config.h src/config.h $(TEST_APP_OBJS) $(CORE_OBJS) $(BUILD)/mbedtls.a $(WINTUN_RESOURCE) $(BUILD)/ui/xtun-main.o $(BUILD)/ui/xtun-icon.o $(RAYLIB_STATIC) $(RAYGUI_ROOT)/src/raygui.h Makefile
-	@mkdir -p $(BIN_DIR)
-	$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) $(LDFLAGS) -isystem "$(RAYLIB_ROOT)/src" -isystem "$(RAYGUI_ROOT)/src" -mwindows ui/client.c ui/process.c ui/tray.c ui/client_config.c $(BUILD)/ui/xtun-main.o $(TEST_APP_OBJS) $(CORE_OBJS) $(BUILD)/mbedtls.a $(WINTUN_RESOURCE) $(BUILD)/ui/xtun-icon.o "$(RAYLIB_STATIC)" -lopengl32 -lgdi32 -lshell32 $(LDLIBS) -o $@
-$(BIN_DIR)/raygui-notices.txt: $(wildcard ui/vendor/*LICENSE.txt)
-	@mkdir -p $(BIN_DIR)
-	cat $^ > $@
+	$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) $(LDFLAGS) -I3rd/xui -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -mwindows $(filter %.c %.o %.a,$^) 3rd/xui/bin/mingw/libxui_window.a -ld3d11 -ldxgi -ld2d1 -ldwrite -lshell32 -lgdi32 -lcomctl32 -ldwmapi -lole32 -luuid -lwindowscodecs $(LDLIBS) -o $@
 else
-gui:
+gui xui:
 	@echo "The XTun GUI is available on Windows." && exit 1
 endif
 clean:
 	$(RM) $(BUILD)/core/*.o $(BUILD)/core/*.d $(BUILD)/app/*.o $(BUILD)/app/*.d $(BUILD)/mbed/*.o $(BUILD)/mbed/*.d $(BUILD)/mbedtls.a $(BIN_DIR)/xtun$(EXT) $(BIN_DIR)/dtls_test$(EXT) $(BIN_DIR)/arq_test$(EXT)
 ifeq ($(OS),Windows_NT)
-	$(RM) $(BIN_DIR)/xtun-xui.exe $(BUILD)/ui/xui.o $(BIN_DIR)/xtun-gui.exe $(BIN_DIR)/raygui-notices.txt $(BIN_DIR)/platform_windows_test.exe
-	$(RM) $(BUILD)/ui/xtun-icon.o $(BUILD)/ui/xtun-main.o $(BUILD)/ui/xtun-main.d
+	$(RM) $(BIN_DIR)/xtun_xui.exe $(BIN_DIR)/platform_windows_test.exe
+	$(RM) $(BUILD)/ui/xui.o $(BUILD)/ui/xtun-main.o $(BUILD)/ui/xtun-main.d
 endif
 clean-intermediates:
 	$(RM) $(BIN_DIR)/xtun.d $(BIN_DIR)/dtls_test.d $(BIN_DIR)/arq_test.d $(BIN_DIR)/platform_windows_test.d
 ifeq ($(OS),Windows_NT)
-	$(RM) $(BIN_DIR)/xtun.exp $(BIN_DIR)/xtun.lib $(BIN_DIR)/xtun.ilk $(BIN_DIR)/xtun-gui.exp $(BIN_DIR)/xtun-gui.lib $(BIN_DIR)/xtun-gui.ilk
-ifeq ($(abspath $(RAYLIB_ROOT)),$(abspath 3rd/raylib))
-	$(RM) $(addprefix $(RAYLIB_ROOT)/src/,rcore.o rshapes.o rtextures.o rtext.o rglfw.o rmodels.o raudio.o libraylib.a)
-endif
+	$(RM) $(BIN_DIR)/xtun.exp $(BIN_DIR)/xtun.lib $(BIN_DIR)/xtun.ilk $(BIN_DIR)/xtun_xui.exp $(BIN_DIR)/xtun_xui.lib $(BIN_DIR)/xtun_xui.ilk
 	powershell -NoProfile -Command "Get-ChildItem -LiteralPath '$(BUILD)' -Force | Remove-Item -Recurse -Force -ErrorAction Stop"
 else
 	$(RM) -r $(BUILD)/* $(BUILD)/.[!.]* $(BUILD)/..?*

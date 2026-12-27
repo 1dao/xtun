@@ -7,6 +7,5 @@ void ui_tray_remove(void);
 int ui_tray_poll(void);
 void ui_tray_close_to_tray(int enable);
 void ui_tray_show(void);
-int ui_tray_visible(void);
 
 #endif
