@@ -152,11 +152,22 @@ static void traffic_caption(char *output, size_t size, const char *label, double
     snprintf(output, size, "%s  %.1f %s", label, rate, unit);
 }
 
-static void log_line(const char *line) {
+static void display_line(const char *line) {
     snprintf(lines[next_line], LINE_SIZE, "%s", line);
     next_line = (next_line + 1) % LOG_LINES;
     if (line_count < LOG_LINES) ++line_count;
     else if (!follow_log && log_scroll > 0) --log_scroll;
+}
+static void log_line(const char *line) {
+    static bool warned;
+    if (!ui_log_append(line)) {
+        if (!warned) display_line("Cannot write client.log");
+        warned = true;
+    } else warned = false;
+    /* Keep periodic counters from evicting connection messages. */
+    if (consume_traffic(line) || !strncmp(line, "LIVE_STATS ", 11) ||
+        !strncmp(line, "ARQ_STATS ", 10) || !strncmp(line, "ARQ_DELIVERY ", 13)) return;
+    display_line(line);
 }
 static void consume(const char *data, int stopping) {
     for (; *data; ++data) {
@@ -166,7 +177,7 @@ static void consume(const char *data, int stopping) {
             if (!stopping && !strncmp(partial, "READY ", 6)) state = CONNECTED;
             if (!stopping && !strncmp(partial, "session reset:", 14)) state = RECONNECTING;
             if (!strncmp(partial, "route cleanup failed:", 21)) cleanup_failed = true;
-            if (!consume_traffic(partial)) log_line(partial);
+            log_line(partial);
             partial_len = 0;
         } else if (partial_len < sizeof(partial) - 1) {
             partial[partial_len++] = *data;
@@ -473,10 +484,12 @@ int main(int argc, char **argv) {
             unsigned long exit_code = 0;
             int running = ui_poll(output, sizeof(output), &exit_code);
             consume(output, state == STOPPING);
+            ui_log_flush();
             if (!running) {
                 if (partial_len) consume("\n", state == STOPPING);
                 snprintf(output, sizeof(output), text[TXT_EXIT_LOG], exit_code);
                 log_line(output);
+                ui_log_close();
                 state = exit_code || cleanup_failed ? CLIENT_ERROR : DISCONNECTED;
                 failed = state == CLIENT_ERROR ? active : -1;
                 active = -1;
@@ -593,6 +606,7 @@ int main(int argc, char **argv) {
         }
         ui_tray_close_to_tray(active >= 0 && !closing);
     }
+    ui_log_close();
     ui_tray_remove();
     release_font(font);
     CloseWindow();

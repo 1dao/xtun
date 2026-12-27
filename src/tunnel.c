@@ -1153,6 +1153,7 @@ int xt_run(const XtConfig *cfg) {
     t->now = xt_now();
     uint64_t start = t->now;
     uint64_t stats_period = (uint64_t)cfg->stats_interval * 1000;
+    if (cfg->managed && cfg->client_log && !stats_period) stats_period = 1000;
     uint64_t next_stats = start + stats_period;
     uint64_t next_gui_stats = start + 1000;
     char error[256]; int rc = 1;

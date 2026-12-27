@@ -297,7 +297,13 @@ are not installed by XTun. See `xtun --help` for paired configuration examples.
   No keys or packet contents are logged. Logging can affect timing, so disable
   it for throughput comparisons. A `gap_filled` event may still be a late original;
   correlate sequence numbers with the sender's `repair_sent` events when debugging.
-- `stats_interval`: seconds between `LIVE_STATS` lines (0 disables, default).
+- Windows GUI file logging is off by default. Set `client_log=1` in the
+  profile editor or `work.client_log=1` in `client.cfg` for the tag `work`,
+  then reconnect. The GUI appends timestamped worker output and traffic counters to
+  `client.log` beside `client.cfg`. At 16 MiB it replaces `client.log.bak`
+  with the previous log. Periodic counters stay out of the GUI log view.
+- `stats_interval` sets the seconds between `LIVE_STATS` reports. Zero (default)
+  selects one second when GUI file logging is enabled and disables periodic reports otherwise.
   Diagnostics include `dtls_write_pending`, DTLS receive slots used/free,
   `udp_read_paused`, `udp_write_waiting`, read/write callback counts and ages,
   read pause/resume counts, receive syscall counts and budget yields. Callback

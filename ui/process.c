@@ -8,6 +8,59 @@
 
 static HANDLE child, control, output;
 
+/* Only the GUI owns the file. Keep disk I/O out of the tunnel worker. */
+static FILE *client_log;
+static long log_size;
+static int log_dirty, log_enabled;
+
+static void close_log_file(void) {
+    if (client_log) fclose(client_log);
+    client_log = NULL;
+    log_dirty = 0;
+}
+
+void ui_log_close(void) {
+    close_log_file();
+    log_enabled = 0;
+}
+
+void ui_log_flush(void) {
+    if (log_dirty) {
+        if (fflush(client_log)) close_log_file();
+        log_dirty = 0;
+    }
+}
+
+int ui_log_append(const char *line) {
+    if (!log_enabled) return 1;
+    SYSTEMTIME now;
+    GetLocalTime(&now);
+    if (!client_log) {
+        client_log = fopen("client.log", "ab");
+        if (!client_log) return 0;
+        if (fseek(client_log, 0, SEEK_END) || (log_size = ftell(client_log)) < 0)
+            goto failed;
+    }
+    if (log_size + 26 + strlen(line) > 16u * 1024 * 1024) {
+        close_log_file();
+        if (!MoveFileExW(L"client.log", L"client.log.bak", MOVEFILE_REPLACE_EXISTING))
+            return 0;
+        client_log = fopen("client.log", "ab");
+        if (!client_log) return 0;
+        log_size = 0;
+    }
+    int n = fprintf(client_log, "%04u-%02u-%02u %02u:%02u:%02u.%03u %s\r\n",
+                    now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute,
+                    now.wSecond, now.wMilliseconds, line);
+    if (n < 0) goto failed;
+    log_size += n;
+    log_dirty = 1;
+    return 1;
+failed:
+    close_log_file();
+    return 0;
+}
+
 /* The GUI requires elevation, so Explorer's Run key cannot launch it.
  * Use an interactive, highest-privilege logon task instead. Keep the same
  * task name across upgrades so moving the executable updates its action. */
@@ -158,6 +211,9 @@ int ui_start(const char *tag, unsigned long *error) {
         *error = ERROR_INVALID_PARAMETER;
         return 0;
     }
+    XtConfig config = {0};
+    log_enabled = xt_load_config(&config, XT_CLIENT_CONFIG, tag) && config.client_log;
+    SecureZeroMemory(config.key, sizeof(config.key));
     /* The GUI embeds the same entry point as the standalone console program.
      * Keep pipe-based shutdown/logging and run it in a hidden copy of ourselves. */
     snprintf(command, sizeof(command), "\"%s\" --tunnel-worker client --tag %s --gui-child", exe, tag);
@@ -182,6 +238,7 @@ int ui_start(const char *tag, unsigned long *error) {
     return 1;
 bad:
     *error = GetLastError();
+    log_enabled = 0;
     close_handle(&input);
     close_handle(&writer);
     close_handle(&control);
