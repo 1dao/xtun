@@ -46,10 +46,18 @@ Alternatively, on Windows with Visual Studio C++ x64 Build Tools installed:
 ```bat
 build.bat
 build.bat gui
+build.bat xui
 build.bat console
 build.bat test
 build.bat debug test
 ```
+
+Use `build.bat xui` or `mingw32-make xui` to build the experimental Windows
+client `bin/xtun-xui.exe` separately. Initialize it with
+`git submodule update --init 3rd/xui`. The executable embeds its layout and
+worker. Both GUIs share the working directory's configuration, log and
+Windows startup task. Run one at a time. Use `bin\xtun-xui.exe --smoke`
+to open and close a sample profile without connecting.
 
 By default this builds both the console program and the self-contained GUI.
 `gui` or `console` selects one, and `test` builds both and runs the C tests.

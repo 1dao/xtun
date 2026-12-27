@@ -104,6 +104,16 @@ $(BUILD)/ui/xtun-icon.o: ui/xtun.rc ui/xtun.ico Makefile
 $(BUILD)/ui/xtun-main.o: src/main.c src/config.h src/xtun.h
 	@mkdir -p $(BUILD)/ui
 	$(CC) $(CPPFLAGS) $(CFLAGS) -Dmain=xt_cli_main -c $< -o $@
+.PHONY: xui xui-lib
+xui: $(BIN_DIR)/xtun-xui.exe
+xui-lib:
+	$(MAKE) -C 3rd/xui bin/mingw/libxui_window.a
+$(BUILD)/ui/xui.o: ui/xui.rc ui/xtun.layout.json ui/xui.manifest ui/xtun.ico Makefile
+	@mkdir -p $(BUILD)/ui
+	"$(WINDRES)" -J rc -O coff -Iui -i ui/xui.rc -o $@
+$(BIN_DIR)/xtun-xui.exe: xui-lib ui/client.c ui/process.c ui/tray.c ui/client_config.c $(BUILD)/ui/xtun-main.o $(TEST_APP_OBJS) $(CORE_OBJS) $(BUILD)/mbedtls.a $(WINTUN_RESOURCE) $(BUILD)/ui/xui.o
+	@mkdir -p $(BIN_DIR)
+	$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) $(LDFLAGS) -I3rd/xui -DXTUN_XUI -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -mwindows $(filter %.c %.o %.a,$^) 3rd/xui/bin/mingw/libxui_window.a -ld3d11 -ldxgi -ld2d1 -ldwrite -lshell32 -lgdi32 -lcomctl32 -ldwmapi -lole32 -luuid -lwindowscodecs $(LDLIBS) -o $@
 gui: $(BIN_DIR)/xtun-gui.exe $(BIN_DIR)/raygui-notices.txt
 $(BIN_DIR)/xtun-gui.exe: ui/client.c ui/process.c ui/process.h ui/tray.c ui/tray.h ui/client_config.c ui/client_config.h src/config.h $(TEST_APP_OBJS) $(CORE_OBJS) $(BUILD)/mbedtls.a $(WINTUN_RESOURCE) $(BUILD)/ui/xtun-main.o $(BUILD)/ui/xtun-icon.o $(RAYLIB_STATIC) $(RAYGUI_ROOT)/src/raygui.h Makefile
 	@mkdir -p $(BIN_DIR)
@@ -118,7 +128,7 @@ endif
 clean:
 	$(RM) $(BUILD)/core/*.o $(BUILD)/core/*.d $(BUILD)/app/*.o $(BUILD)/app/*.d $(BUILD)/mbed/*.o $(BUILD)/mbed/*.d $(BUILD)/mbedtls.a $(BIN_DIR)/xtun$(EXT) $(BIN_DIR)/dtls_test$(EXT) $(BIN_DIR)/arq_test$(EXT)
 ifeq ($(OS),Windows_NT)
-	$(RM) $(BIN_DIR)/xtun-gui.exe $(BIN_DIR)/raygui-notices.txt $(BIN_DIR)/platform_windows_test.exe
+	$(RM) $(BIN_DIR)/xtun-xui.exe $(BUILD)/ui/xui.o $(BIN_DIR)/xtun-gui.exe $(BIN_DIR)/raygui-notices.txt $(BIN_DIR)/platform_windows_test.exe
 	$(RM) $(BUILD)/ui/xtun-icon.o $(BUILD)/ui/xtun-main.o $(BUILD)/ui/xtun-main.d
 endif
 clean-intermediates:

@@ -1,0 +1,126 @@
+{
+  "type": "panel",
+  "id": "root",
+  "left": 0,
+  "top": 0,
+  "right": 0,
+  "bottom": 0,
+  "color": "#F5F5F5",
+  "children": [
+    {
+      "type": "panel",
+      "id": "sidebar",
+      "left": 0,
+      "top": 0,
+      "width": 206,
+      "bottom": 27,
+      "color": "#F4F7F7",
+      "children": [
+        { "type": "label", "id": "profiles", "left": 16, "top": 20, "width": 73, "height": 23, "size": 16, "color": "#182327" },
+        {
+          "type": "panel",
+          "id": "badge",
+          "left": 89,
+          "top": 23,
+          "width": 22,
+          "height": 18,
+          "color": "#E4EBEB",
+          "children": [
+            { "type": "label", "id": "count", "left": 0, "top": 0, "right": 0, "height": 18, "size": 11, "color": "#516167", "align": "center" }
+          ]
+        },
+        { "type": "button", "id": "add", "left": 117, "top": 18, "width": 26, "height": 26, "on_click": "add" },
+        { "type": "tree", "id": "list", "left": 10, "top": 59, "right": 1, "bottom": 8, "radius": 4, "folders": false, "on_select": "list" },
+        { "type": "button", "id": "menu", "left": 166, "top": 68, "width": 24, "height": 26, "on_click": "menu" }
+      ]
+    },
+    { "type": "panel", "id": "divider", "left": 205, "top": 0, "width": 1, "bottom": 27, "color": "#DCE4E5" },
+    {
+      "type": "panel",
+      "id": "body",
+      "left": 226,
+      "top": 0,
+      "right": 20,
+      "bottom": 27,
+      "color": "#F5F5F5",
+      "children": [
+        { "type": "label", "id": "name", "left": 0, "top": 14, "right": 0, "height": 28, "size": 21, "color": "#182327" },
+        { "type": "label", "id": "subtitle", "left": 0, "top": 44, "right": 115, "height": 18, "size": 11, "color": "#516167" },
+        { "type": "checkbox", "id": "autorun", "right": 1, "top": 42, "width": 93, "height": 24, "text": "开机启动" },
+        {
+          "type": "panel",
+          "id": "banner",
+          "left": 0,
+          "top": 74,
+          "right": 0,
+          "height": 53,
+          "color": "#F1F6F7",
+          "children": [
+            { "type": "panel", "id": "dot", "radius": 4, "left": 10, "top": 14, "width": 8, "height": 8, "color": "#516167" },
+            { "type": "label", "id": "status", "left": 24, "top": 6, "right": 114, "height": 23, "size": 16, "color": "#182327" },
+            { "type": "label", "id": "route", "left": 24, "top": 29, "right": 114, "height": 18, "size": 11, "color": "#516167" },
+            { "type": "button", "id": "connect", "right": 12, "top": 13, "width": 96, "height": 27, "on_click": "connect" }
+          ]
+        },
+        { "type": "label", "id": "details", "left": 0, "top": 136, "right": 0, "height": 23, "size": 16, "color": "#182327" },
+        { "type": "panel", "id": "serverLine", "left": 0, "top": 163, "right": 0, "height": 1, "color": "#DCE4E5" },
+        { "type": "label", "id": "serverKey", "left": 0, "top": 166, "width": 120, "height": 19, "size": 12, "color": "#516167" },
+        { "type": "label", "id": "server", "left": 124, "top": 166, "right": 0, "height": 19, "size": 12, "color": "#182327" },
+        { "type": "panel", "id": "addressLine", "left": 0, "top": 187, "right": 0, "height": 1, "color": "#DCE4E5" },
+        { "type": "label", "id": "addressKey", "left": 0, "top": 190, "width": 120, "height": 19, "size": 12, "color": "#516167" },
+        { "type": "label", "id": "address", "left": 124, "top": 190, "right": 0, "height": 19, "size": 12, "color": "#182327" },
+        { "type": "panel", "id": "peerLine", "left": 0, "top": 211, "right": 0, "height": 1, "color": "#DCE4E5" },
+        { "type": "label", "id": "peerKey", "left": 0, "top": 214, "width": 120, "height": 19, "size": 12, "color": "#516167" },
+        { "type": "label", "id": "peer", "left": 124, "top": 214, "right": 0, "height": 19, "size": 12, "color": "#182327" },
+        { "type": "panel", "id": "modeLine", "left": 0, "top": 235, "right": 0, "height": 1, "color": "#DCE4E5" },
+        { "type": "label", "id": "modeKey", "left": 0, "top": 238, "width": 120, "height": 19, "size": 12, "color": "#516167" },
+        { "type": "label", "id": "mode", "left": 124, "top": 238, "right": 0, "height": 19, "size": 12, "color": "#182327" },
+        { "type": "panel", "id": "lastLine", "left": 0, "top": 259, "right": 0, "height": 1, "color": "#DCE4E5" },
+        { "type": "label", "id": "upload", "left": 0, "top": 267, "width": 187, "height": 19, "size": 12, "color": "#182327" },
+        { "type": "label", "id": "download", "left": 245, "top": 267, "right": 0, "height": 19, "size": 12, "color": "#182327" },
+        {
+          "type": "panel",
+          "id": "logBorder",
+          "left": 0,
+          "top": 302,
+          "right": 0,
+          "height": 24,
+          "color": "#C2D0D1",
+          "children": [
+            { "type": "button", "id": "log", "left": 1, "top": 1, "right": 1, "height": 22, "on_click": "log" },
+            { "type": "label", "id": "logTitle", "left": 10, "top": 2, "right": 10, "height": 19, "size": 12, "color": "#182327" }
+          ]
+        },
+        {
+          "type": "panel", "id": "logArea", "left": 0, "top": 330, "right": 0, "bottom": 7, "visible": false,
+          "children": [
+            { "type": "checkbox", "id": "follow", "left": 0, "top": 0, "width": 100, "height": 20, "text": "跟随最新日志" },
+            { "type": "panel", "id": "copyBorder", "right": 0, "top": 0, "width": 77, "height": 20, "color": "#C2D0D1",
+              "children": [
+                { "type": "button", "id": "copy", "left": 1, "top": 1, "right": 1, "bottom": 1, "on_click": "copy" }
+              ]
+            },
+            { "type": "panel", "id": "outputBorder", "left": 0, "top": 26, "right": 0, "bottom": 0, "color": "#C2D0D1",
+              "children": [
+                { "type": "edit", "id": "output", "left": 1, "top": 1, "right": 1, "bottom": 1, "mode": "read_only", "scrollbar": "auto" }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "panel",
+      "id": "footerBar",
+      "left": 0,
+      "bottom": 0,
+      "right": 0,
+      "height": 27,
+      "color": "#F2F6F7",
+      "children": [
+        { "type": "panel", "id": "footerLine", "left": 0, "top": 0, "right": 0, "height": 1, "color": "#DCE4E5" },
+        { "type": "label", "id": "footer", "left": 16, "top": 4, "right": 12, "height": 19, "size": 12, "color": "#516167" }
+      ]
+    }
+  ]
+}

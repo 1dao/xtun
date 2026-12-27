@@ -1,5 +1,6 @@
 /bin/
 /build/
+!/ui/xui.manifest
 *.conf
 *.key
 *.log

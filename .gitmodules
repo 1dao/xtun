@@ -10,3 +10,6 @@
 [submodule "3rd/raygui"]
 	path = 3rd/raygui
 	url = https://github.com/raysan5/raygui.git
+[submodule "3rd/xui"]
+	path = 3rd/xui
+	url = https://github.com/1dao/xui.git

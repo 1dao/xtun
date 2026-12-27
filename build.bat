@@ -11,8 +11,8 @@ set "ARG=%~1"
     if /I "!ARG:~0,2!"=="-j" (
         set "JOBS=!ARG:~2!"
     ) else (
-    if /I "%~1"=="release" (set "MODE=release") else if /I "%~1"=="debug" (set "MODE=debug") else if /I "%~1"=="test" (set "TARGET=test") else if /I "%~1"=="all" (set "TARGET=all") else if /I "%~1"=="gui" (set "TARGET=gui") else if /I "%~1"=="console" (set "TARGET=console") else (
-        echo Usage: build.bat [release^|debug] [all^|gui^|console^|test] [-jN]
+    if /I "%~1"=="release" (set "MODE=release") else if /I "%~1"=="debug" (set "MODE=debug") else if /I "%~1"=="test" (set "TARGET=test") else if /I "%~1"=="all" (set "TARGET=all") else if /I "%~1"=="xui" (set "TARGET=xui") else if /I "%~1"=="gui" (set "TARGET=gui") else if /I "%~1"=="console" (set "TARGET=console") else (
+        echo Usage: build.bat [release^|debug] [all^|xui^|gui^|console^|test] [-jN]
         exit /b 1
     )
     )
@@ -90,6 +90,32 @@ call :compile_group "%OBJ%\app" %SOURCES%
 if errorlevel 1 exit /b 1
 call :compile src\main.c "%OBJ%\main.obj"
 if errorlevel 1 exit /b 1
+if "%TARGET%"=="xui" (
+    if not exist 3rd\xui\xui.h goto missing_ui
+    set "SAVED_FLAGS=!FLAGS!"
+    set "FLAGS=!FLAGS! /Dmain=xt_cli_main"
+    call :compile src\main.c "%OBJ%\ui_main.obj"
+    if errorlevel 1 exit /b 1
+    set "FLAGS=!SAVED_FLAGS! /I3rd\xui /DNOMINMAX /DXTUN_XUI"
+    set "SOURCES="
+    set "UI_OBJS="
+    for %%F in (xui xui_host_win32 image_win32 ui ui_tree utils markdown layout json win32_input win32 d3d11_renderer d3d11_sdk) do (
+        set "SOURCES=!SOURCES! 3rd\xui\%%F.c"
+        set "UI_OBJS=!UI_OBJS! %OBJ%\xui\%%F.obj"
+    )
+    for %%F in (client process tray client_config) do (
+        set "SOURCES=!SOURCES! ui\%%F.c"
+        set "UI_OBJS=!UI_OBJS! %OBJ%\xui\%%F.obj"
+    )
+    call :compile_group "%OBJ%\xui" !SOURCES!
+    if errorlevel 1 exit /b 1
+    rc /nologo /Iui /fo "%OBJ%\xui.res" ui\xui.rc
+    if errorlevel 1 exit /b 1
+    link %LINKFLAGS% /MANIFEST:NO /SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup /OUT:bin\xtun-xui.exe !UI_OBJS! %OBJ%\ui_main.obj %APP_OBJS% %CORE_OBJS% %MBED_OBJS% %OBJ%\xui.res %OBJ%\wintun.res %LIBS% d3d11.lib dxgi.lib d2d1.lib dwrite.lib user32.lib shell32.lib ole32.lib uuid.lib gdi32.lib comctl32.lib dwmapi.lib windowscodecs.lib
+    if errorlevel 1 exit /b 1
+    echo [INFO] Built bin\xtun-xui.exe with embedded tunnel and static CRT ^(%MODE%^).
+    exit /b 0
+)
 if not "%TARGET%"=="gui" (
     link %LINKFLAGS% /OUT:bin\xtun.exe %OBJ%\main.obj %APP_OBJS% %CORE_OBJS% %MBED_OBJS% %OBJ%\wintun.res %LIBS%
     if errorlevel 1 exit /b 1

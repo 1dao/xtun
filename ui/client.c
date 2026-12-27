@@ -1,6 +1,15 @@
+#ifdef XTUN_XUI
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <commctrl.h>
+#include "xui.h"
+#else
 #include "raylib.h"
 #define RAYGUI_IMPLEMENTATION
 #include "raygui.h"
+#endif
 #include "process.h"
 #include "tray.h"
 #include "client_config.h"
@@ -64,7 +73,9 @@ enum ConnectionState { DISCONNECTED, CONNECTING, CONNECTED, RECONNECTING, STOPPI
 enum TextId { UI_TEXT(TEXT_ID) };
 static const char *const chinese_text[] = { UI_TEXT(TEXT_ZH) };
 static const char *const english_text[] = { UI_TEXT(TEXT_EN) };
+#ifndef XTUN_XUI
 static const char chinese_glyphs[] = UI_TEXT(TEXT_GLYPHS);
+#endif
 static const char *const *text = english_text;
 #undef TEXT_ID
 #undef TEXT_ZH
@@ -76,6 +87,7 @@ static Profile profiles[PROFILE_LIMIT];
 static ProfileInfo details[PROFILE_LIMIT];
 static int profile_count, selected = -1, active = -1, pending = -1, failed = -1, profile_scroll;
 
+#ifndef XTUN_XUI
 static Font load_ui_font(void) {
     int count = 0;
     int *glyphs = LoadCodepoints(chinese_glyphs, &count);
@@ -122,8 +134,14 @@ static Font load_ui_font(void) {
     }
     return fallback;
 }
+#else
+static double GetTime(void) { return GetTickCount64() / 1000.0; }
+#endif
 static char lines[LOG_LINES][LINE_SIZE], partial[LINE_SIZE];
 static unsigned next_line, partial_len;
+#ifdef XTUN_XUI
+static bool log_dirty;
+#endif
 static int line_count, log_scroll;
 static bool follow_log = true;
 static bool cleanup_failed;
@@ -153,6 +171,9 @@ static void traffic_caption(char *output, size_t size, const char *label, double
 }
 
 static void display_line(const char *line) {
+#ifdef XTUN_XUI
+    log_dirty = true;
+#endif
     snprintf(lines[next_line], LINE_SIZE, "%s", line);
     next_line = (next_line + 1) % LOG_LINES;
     if (line_count < LOG_LINES) ++line_count;
@@ -184,6 +205,7 @@ static void consume(const char *data, int stopping) {
         }
     }
 }
+#ifndef XTUN_XUI
 static void draw_log(Rectangle bounds) {
     char *items[LOG_LINES];
     for (int i = 0; i < line_count; ++i)
@@ -250,15 +272,19 @@ static int primary_button(Rectangle bounds, const char *label) {
     for (int i = 0; i < 6; ++i) GuiSetStyle(BUTTON, props[i], saved[i]);
     return pressed;
 }
+#endif
 static const char *mode(const ProfileInfo *info) {
     return !info->available ? text[TXT_UNAVAILABLE] : text[info->full ? TXT_FULL : TXT_SPLIT];
 }
 
 enum Action { NONE, EDIT, REMOVE, NEW_PROFILE, CONFIRM_REMOVE, CONNECT_PROFILE };
 enum Dialog { NO_DIALOG, REMOVE_DIALOG, ERROR_DIALOG };
-static int menu_profile = -1;
 static bool autorun, autorun_error;
 
+#ifdef XTUN_XUI
+#include "client_xui.inl"
+#else
+static int menu_profile = -1;
 static enum Action sidebar(int width, int height, int modal) {
     DrawRectangle(0, 0, width, height, (Color){244, 247, 248, 255});
     DrawLine(width - 1, 0, width - 1, height, rule);
@@ -410,6 +436,7 @@ static enum Action workspace(int left, int width, int height, int admin, int loc
     return action;
 }
 
+#endif
 static void start_profile(int index) {
     char output[256];
     unsigned long error = 0;
@@ -448,6 +475,19 @@ int main(int argc, char **argv) {
         profile_count = loaded;
         if (profile_count) selected = 0;
     }
+#ifdef XTUN_XUI
+    text = chinese_text;
+    if (smoke) {
+        log_open = true;
+        strcpy(profiles[0].name, "XTun 测试");
+        strcpy(profiles[0].tag, "smoke");
+        profile_count = 1;
+        selected = 0;
+        display_line("XTun smoke test");
+    }
+    if (!open_xui()) return 1;
+    if (!ui_tray_init(owner, true)) log_line(text[TXT_TRAY_ERROR]);
+#else
     SetConfigFlags(FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_ALWAYS_RUN);
     InitWindow(920, 580, "XTun");
     if (!IsWindowReady()) return 1;
@@ -470,10 +510,17 @@ int main(int argc, char **argv) {
     GuiSetStyle(LISTVIEW, TEXT_ALIGNMENT, TEXT_ALIGN_LEFT);
     GuiSetStyle(LISTVIEW, LIST_ITEMS_HEIGHT, 24);
     GuiSetStyle(LISTVIEW, LIST_ITEMS_SPACING, 2);
+    void *owner = GetWindowHandle();
+#endif
     for (int frames = 0; !closing || active >= 0; ++frames) {
         int tray_events = ui_tray_poll();
         if (tray_events & UI_TRAY_SHOW) ui_tray_show();
-        if (WindowShouldClose() || (tray_events & UI_TRAY_EXIT) || (smoke && frames == 3)) {
+#ifdef XTUN_XUI
+        bool quit = closing || !step_xui(smoke);
+#else
+        bool quit = WindowShouldClose();
+#endif
+        if (quit || (tray_events & UI_TRAY_EXIT) || (smoke && frames == 3)) {
             closing = 1;
             pending = -1;
             if (active >= 0 && state != STOPPING) { ui_stop(); state = STOPPING; }
@@ -503,6 +550,16 @@ int main(int argc, char **argv) {
                 cleanup_failed = false;
             }
         }
+#ifdef XTUN_XUI
+        if (closing) { Sleep(10); continue; }
+        enum Action action = update_xui(admin, &log_open, &dialog, error_text);
+        if (smoke) {
+            const char *name = xui_window_get_text(window, widget("name"));
+            if (!name || strcmp(name, profiles[0].name) || !strstr(output_text, "XTun smoke test"))
+                ui_failed = true;
+            action = NONE;
+        }
+#else
         SetTargetFPS(ui_tray_visible() ? 60 : 10);
         int w = GetScreenWidth(), h = GetScreenHeight(), split = w < 820 ? 224 : 258;
         BeginDrawing();
@@ -538,6 +595,7 @@ int main(int argc, char **argv) {
         }
         EndDrawing();
         if (closing) continue;
+#endif
         if (autorun_error) {
             autorun_error = false;
             error_text = TXT_AUTORUN_ERROR;
@@ -578,7 +636,7 @@ int main(int argc, char **argv) {
                         if (i == profile_count) break;
                     }
                 }
-                int result = client_config_edit(&edited, GetWindowHandle(), text == chinese_text, creating);
+                int result = client_config_edit(&edited, owner, text == chinese_text, creating);
                 if (result < 0) error = TXT_FILE_ERROR;
                 else if (result > 0) {
                     strcpy(keep, edited.tag);
@@ -597,10 +655,14 @@ int main(int argc, char **argv) {
                 if (loaded < 0) error = TXT_STORE_ERROR;
             }
             if (changed) {
+#ifdef XTUN_XUI
+                refresh_profiles();
+#else
                 Font replacement = load_ui_font();
                 set_font(replacement);
                 release_font(font);
                 font = replacement;
+#endif
             }
             if (error >= 0) { error_text = error; dialog = ERROR_DIALOG; }
         }
@@ -608,7 +670,13 @@ int main(int argc, char **argv) {
     }
     ui_log_close();
     ui_tray_remove();
+#ifdef XTUN_XUI
+    xui_window_destroy(window);
+    if (log_font) DeleteObject(log_font);
+    if (ui_failed) return 1;
+#else
     release_font(font);
     CloseWindow();
+#endif
     return 0;
 }
