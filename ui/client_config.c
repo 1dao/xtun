@@ -163,12 +163,13 @@ static int update_config(const Profile *profile, char *body, int creating) {
 }
 int client_config_remove(const Profile *profile) { return update_config(profile, NULL, 0); }
 
-enum { CFG_LIMIT = 16384, NAME_FIELD = 100, CFG_FIELD = 101, TAG_FIELD = 102 };
+enum { CFG_LIMIT = 16384 };
 typedef struct {
     Profile *profile;
-    HWND name, tag, cfg;
+    xui_win32_form_field fields[3];
+    const xui_win32_form_style *style;
     WCHAR source[CFG_LIMIT];
-    int chinese, saved, creating;
+    int chinese, creating;
 } Editor;
 
 static const WCHAR *label(Editor *editor, const WCHAR *zh, const WCHAR *en) {
@@ -210,13 +211,13 @@ static int editor_save(Editor *editor) {
     save_windows_error = 0;
     Profile updated = *editor->profile;
     WCHAR name[PROFILE_NAME], tag[XT_TAG_SIZE];
-    GetWindowTextW(editor->name, name, PROFILE_NAME);
-    GetWindowTextW(editor->tag, tag, XT_TAG_SIZE);
+    GetWindowTextW(editor->fields[0].control, name, PROFILE_NAME);
+    GetWindowTextW(editor->fields[1].control, tag, XT_TAG_SIZE);
     if (!name[0] || wcspbrk(name, L"#\r\n") ||
         !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, name, -1, updated.name, PROFILE_NAME, NULL, NULL) ||
         !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, tag, -1, updated.tag, XT_TAG_SIZE, NULL, NULL) ||
         !xt_tag_valid(updated.tag)) return 0;
-    GetWindowTextW(editor->cfg, editor->source, CFG_LIMIT);
+    GetWindowTextW(editor->fields[2].control, editor->source, CFG_LIMIT);
     save_failure = SAVE_ENCODING;
     char content[CFG_LIMIT];
     BOOL substituted = FALSE;
@@ -228,124 +229,65 @@ static int editor_save(Editor *editor) {
     *editor->profile = updated;
     return 1;
 }
-static HWND control(HWND window, const WCHAR *kind, const WCHAR *caption, DWORD style,
-                    DWORD ex_style, int id, int x, int y, int width, int height) {
-    HWND child = CreateWindowExW(ex_style, kind, caption, WS_CHILD | WS_VISIBLE | style,
-                                 x, y, width, height, window, (HMENU)(INT_PTR)id,
-                                 GetModuleHandleW(NULL), NULL);
-    SendMessageW(child, WM_SETFONT, (WPARAM)GetStockObject(DEFAULT_GUI_FONT), TRUE);
-    return child;
+static bool editor_submit(void *context, HWND dialog, bool saving) {
+    Editor *editor = context;
+    if (!saving || editor_save(editor)) return true;
+    static const WCHAR *const zh[] = {
+        L"配置名称或标签无效。名称不能为空，标签仅允许英文字母、数字、下划线和短横线。",
+        L"CFG 内容为空，过长，或包含当前系统编码无法表示的字符。",
+        L"无法读取配置列表，或当前标签不存在（新建时可能与已有标签重复）。",
+        L"无法在配置目录创建临时文件。请检查目录写入权限。",
+        L"无法完整读取或写入配置文件。请检查文件权限、磁盘空间和行长度。",
+        L"CFG 字段格式无效。每行应为 字段=值；编辑框中不要添加标签前缀，也不要填写 label。",
+        L"生成的配置未通过校验。请检查字段取值、地址、路由及 64 位十六进制密钥。",
+        L"无法替换 client.cfg。请检查文件是否只读、被占用，或缺少写入权限。"
+    };
+    static const WCHAR *const en[] = {
+        L"Invalid profile name or tag. Use a nonempty name and an ASCII letter/digit/underscore/hyphen tag.",
+        L"CFG text is empty, too long, or contains characters unavailable in the system encoding.",
+        L"Cannot read the profile list, find the current tag, or create a duplicate tag.",
+        L"Cannot create a temporary file in the configuration directory. Check write permissions.",
+        L"Cannot fully read or write the configuration. Check permissions, disk space, and line lengths.",
+        L"Invalid CFG field syntax. Use field=value without a tag prefix or label field.",
+        L"Configuration validation failed. Check field values, addresses, routes, and the 64-digit hexadecimal PSK.",
+        L"Cannot replace client.cfg. Check for a read-only file, file locks, or missing write permissions."
+    };
+    WCHAR message[1024], reason[256] = {0}, path[PROFILE_PATH] = {0};
+    const WCHAR *detail = editor->chinese ? zh[save_failure] : en[save_failure];
+    if (save_windows_error) {
+        FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
+                       NULL, save_windows_error, 0, reason, 256, NULL);
+        MultiByteToWideChar(CP_ACP, 0, config_path, -1, path, PROFILE_PATH);
+        swprintf(message, sizeof(message)/sizeof(*message), L"%ls\n\nWindows %lu: %ls\n%ls",
+                 detail, save_windows_error, reason, path);
+        detail = message;
+    }
+    xui_win32_form_field error = {.label = label(editor, L"保存失败", L"Save failed"), .value = detail,
+        .style = ES_READONLY | ES_MULTILINE | WS_VSCROLL, .height = 150};
+    xui_win32_form warning = {.title = L"XTun", .accept = label(editor, L"确定", L"OK"),
+        .fields = &error, .field_count = 1};
+    xui_win32_form_show(dialog, &warning, editor->style);
+    return false;
 }
-static LRESULT CALLBACK editor_proc(HWND window, UINT msg, WPARAM wp, LPARAM lp) {
-    Editor *editor = (Editor *)GetWindowLongPtrW(window, GWLP_USERDATA);
-    if (msg == WM_CREATE) {
-        editor = ((CREATESTRUCTW *)lp)->lpCreateParams;
-        SetWindowLongPtrW(window, GWLP_USERDATA, (LONG_PTR)editor);
-        WCHAR name[PROFILE_NAME] = {0};
-        MultiByteToWideChar(CP_UTF8, 0, editor->profile->name, -1, name, PROFILE_NAME);
-        control(window, L"STATIC", label(editor, L"配置名称", L"Profile name"), 0, 0, 0, 16, 14, 355, 20);
-        control(window, L"STATIC", label(editor, L"配置标签（Tag）", L"Configuration tag"), 0, 0, 0, 389, 14, 207, 20);
-        editor->name = control(window, L"EDIT", name, WS_TABSTOP | ES_AUTOHSCROLL,
-                               WS_EX_CLIENTEDGE, NAME_FIELD, 16, 36, 355, 25);
-        WCHAR tag[XT_TAG_SIZE] = {0};
-        MultiByteToWideChar(CP_UTF8, 0, editor->profile->tag, -1, tag, XT_TAG_SIZE);
-        editor->tag = control(window, L"EDIT", tag, WS_TABSTOP | ES_AUTOHSCROLL |
-                              (editor->creating ? 0 : ES_READONLY),
-                              WS_EX_CLIENTEDGE, TAG_FIELD, 389, 36, 207, 25);
-        SendMessageW(editor->tag, EM_SETLIMITTEXT, XT_TAG_SIZE - 1, 0);
-        SendMessageW(editor->name, EM_SETLIMITTEXT, 40, 0);
-        control(window, L"STATIC", label(editor, L"客户端配置（CFG）。可设置 psk，或沿用全局密钥。",
-                 L"Client configuration (CFG). Set psk or inherit the shared key."),
-                0, 0, 0, 16, 73, 580, 20);
-        editor->cfg = control(window, L"EDIT", editor->source,
-                              WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
-                              WS_EX_CLIENTEDGE, CFG_FIELD, 16, 96, 580, 252);
-        SendMessageW(editor->cfg, EM_SETLIMITTEXT, CFG_LIMIT - 1, 0);
-        control(window, L"BUTTON", label(editor, L"保存", L"Save"),
-                WS_TABSTOP | BS_DEFPUSHBUTTON, 0, IDOK, 412, 363, 88, 29);
-        control(window, L"BUTTON", label(editor, L"取消", L"Cancel"),
-                WS_TABSTOP | BS_PUSHBUTTON, 0, IDCANCEL, 508, 363, 88, 29);
-        return editor->name && editor->tag && editor->cfg ? 0 : -1;
-    }
-    if (msg == WM_COMMAND && LOWORD(wp) == IDOK) {
-        if (editor_save(editor)) { editor->saved = 1; DestroyWindow(window); }
-        else {
-            static const WCHAR *const zh[] = {
-                L"配置名称或标签无效。名称不能为空，标签仅允许英文字母、数字、下划线和短横线。",
-                L"CFG 内容为空，过长，或包含当前系统编码无法表示的字符。",
-                L"无法读取配置列表，或当前标签不存在（新建时可能与已有标签重复）。",
-                L"无法在配置目录创建临时文件。请检查目录写入权限。",
-                L"无法完整读取或写入配置文件。请检查文件权限、磁盘空间和行长度。",
-                L"CFG 字段格式无效。每行应为 字段=值；编辑框中不要添加标签前缀，也不要填写 label。",
-                L"生成的配置未通过校验。请检查字段取值、地址、路由及 64 位十六进制密钥。",
-                L"无法替换 client.cfg。请检查文件是否只读、被占用，或缺少写入权限。"
-            };
-            static const WCHAR *const en[] = {
-                L"Invalid profile name or tag. Use a nonempty name and an ASCII letter/digit/underscore/hyphen tag.",
-                L"CFG text is empty, too long, or contains characters unavailable in the system encoding.",
-                L"Cannot read the profile list, find the current tag, or create a duplicate tag.",
-                L"Cannot create a temporary file in the configuration directory. Check write permissions.",
-                L"Cannot fully read or write the configuration. Check permissions, disk space, and line lengths.",
-                L"Invalid CFG field syntax. Use field=value without a tag prefix or label field.",
-                L"Configuration validation failed. Check field values, addresses, routes, and the 64-digit hexadecimal PSK.",
-                L"Cannot replace client.cfg. Check for a read-only file, file locks, or missing write permissions."
-            };
-            WCHAR message[1024], reason[256] = {0}, path[PROFILE_PATH] = {0};
-            const WCHAR *detail = editor->chinese ? zh[save_failure] : en[save_failure];
-            if (save_windows_error) {
-                FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS,
-                               NULL, save_windows_error, 0, reason, 256, NULL);
-                MultiByteToWideChar(CP_ACP, 0, config_path, -1, path, PROFILE_PATH);
-                swprintf(message, sizeof(message)/sizeof(*message), L"%ls\n\nWindows %lu: %ls\n%ls",
-                         detail, save_windows_error, reason, path);
-                detail = message;
-            }
-            MessageBoxW(window, detail,
-                        L"XTun", MB_OK | MB_ICONWARNING);
-        }
-        return 0;
-    }
-    if (msg == WM_CLOSE || (msg == WM_COMMAND && LOWORD(wp) == IDCANCEL)) {
-        DestroyWindow(window);
-        return 0;
-    }
-    return DefWindowProcW(window, msg, wp, lp);
-}
-int client_config_edit(Profile *profile, void *owner, int chinese, int creating) {
-    Editor editor = {.profile = profile, .chinese = chinese, .creating = creating};
-    if (!editor_read(&editor)) return -1;
-    HINSTANCE instance = GetModuleHandleW(NULL);
-    WNDCLASSW cls = {.lpfnWndProc = editor_proc, .hInstance = instance,
-        .hCursor = LoadCursorW(NULL, MAKEINTRESOURCEW(32512)),
-        .hbrBackground = (HBRUSH)(COLOR_WINDOW + 1), .lpszClassName = L"XTunProfileEditor"};
-    if (!RegisterClassW(&cls) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return -1;
-    DWORD style = WS_CAPTION | WS_SYSMENU;
-    RECT bounds = {0, 0, 612, 407}, parent = {0};
-    AdjustWindowRectEx(&bounds, style, FALSE, WS_EX_DLGMODALFRAME);
-    int width = bounds.right - bounds.left, height = bounds.bottom - bounds.top;
-    GetWindowRect((HWND)owner, &parent);
-    HWND window = CreateWindowExW(WS_EX_DLGMODALFRAME, cls.lpszClassName,
-        label(&editor, L"XTun 配置编辑", L"XTun profile editor"), style,
-        (parent.left + parent.right - width) / 2, (parent.top + parent.bottom - height) / 2,
-        width, height, (HWND)owner, NULL, instance, &editor);
-    if (!window) return -1;
-    EnableWindow((HWND)owner, FALSE);
-    ShowWindow(window, SW_SHOW);
-    SetFocus(editor.name);
-    MSG msg;
-    while (IsWindow(window)) {
-        int result = GetMessageW(&msg, NULL, 0, 0);
-        if (result <= 0) {
-            if (!result) PostQuitMessage((int)msg.wParam);
-            DestroyWindow(window);
-            break;
-        }
-        if (!IsDialogMessageW(window, &msg)) {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
-    }
-    EnableWindow((HWND)owner, TRUE);
-    SetActiveWindow((HWND)owner);
-    return editor.saved;
+
+int client_config_edit(Profile *profile, HWND owner, const xui_win32_form_style *style, int chinese, int creating) {
+    Editor editor = {.profile = profile, .chinese = chinese, .creating = creating, .style = style};
+    WCHAR name[PROFILE_NAME], tag[XT_TAG_SIZE];
+    if (!editor_read(&editor) ||
+        !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, profile->name, -1, name, PROFILE_NAME) ||
+        !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, profile->tag, -1, tag, XT_TAG_SIZE)) return -1;
+    editor.fields[0] = (xui_win32_form_field){.label = label(&editor, L"配置名称", L"Profile name"),
+        .value = name, .style = ES_AUTOHSCROLL, .height = 27, .text_limit = 40, .next_column = 371};
+    editor.fields[1] = (xui_win32_form_field){.label = label(&editor, L"配置标签（Tag）", L"Tag"),
+        .value = tag, .style = ES_AUTOHSCROLL | (creating ? 0 : ES_READONLY),
+        .height = 27, .text_limit = XT_TAG_SIZE - 1};
+    editor.fields[2] = (xui_win32_form_field){.label = label(&editor, L"客户端配置（CFG）。可设置 psk，或沿用全局密钥。",
+        L"Client configuration (CFG). Set psk or inherit the shared key."),
+        .value = editor.source, .style = WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN,
+        .height = 252, .text_limit = CFG_LIMIT - 1};
+    xui_win32_form form = {.title = label(&editor, L"XTun 配置编辑", L"XTun profile editor"),
+        .accept = label(&editor, L"保存", L"Save"), .cancel = label(&editor, L"取消", L"Cancel"),
+        .fields = editor.fields, .field_count = 3, .top_label_width = 580, .preview = editor_submit, .context = &editor};
+    INT_PTR result = xui_win32_form_show(owner, &form, style);
+    return result == -1 ? -1 : result == IDOK;
 }

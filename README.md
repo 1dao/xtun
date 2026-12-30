@@ -98,6 +98,11 @@ The build links `3rd/xui` statically and embeds the window layout. The tunnel en
 `xtun_xui.exe`; it does not require `xtun.exe`. Connections run in a hidden copy
 of the GUI executable, preserving pipe-based logging, graceful shutdown and
 cleanup when the parent exits. No additional window is opened for the worker.
+The client reads the Windows app color mode at startup. Use Ctrl+N to create a
+profile, Ctrl+E to edit the selected profile and Ctrl+L to toggle the log.
+Profile changes are available while disconnected. Scrolling up pauses log
+following. Check the follow option to jump back to the latest messages.
+
 Run `bin\xtun_xui.exe --smoke` to test startup with a sample profile without connecting.
 
 `make` still builds the separate console program (`xtun.exe` on Windows,

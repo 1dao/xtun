@@ -20,22 +20,45 @@ static void enable(const char *id, bool value) {
         xui_window_set_enabled(window, control, value);
 }
 
+static xui_win32_form_style form_style;
+static xui_color banner, connected_banner, muted;
+
 static void style_window(void) {
-    xui_theme theme;
-    xui_window_get_theme(window, &theme);
-    const xui_color ink = {24,35,39,255}, light = {248,250,250,255};
-    const xui_color side = {244,247,247,255}, selected = {220,239,235,255};
-    const xui_color teal = {12,105,97,255}, hover = {226,240,237,255};
-    theme.tree = (xui_tree_style){side, hover, selected, ink, teal, 46, 12, 13, {0}};
-    theme.button = (xui_button_style){light, hover, selected, teal, 12};
-    theme.control.outline = (xui_color){194,208,209,255};
-    if (!xui_window_set_theme(window, &theme)) ui_failed = true;
-    xui_button_style primary = {teal, {15,126,116,255}, {8,83,77,255}, light, 13};
-    xui_button_style add = {side, hover, selected, teal, 20};
-    xui_button_style menu = {selected, {200,225,221,255}, hover, ink, 16};
-    xui_window_set_button_style(window, widget("connect"), &primary);
-    xui_window_set_button_style(window, widget("add"), &add);
-    xui_window_set_button_style(window, widget("menu"), &menu);
+    DWORD light = 1, size = sizeof(light);
+    bool dark = RegGetValueW(HKEY_CURRENT_USER,
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+        L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size) == ERROR_SUCCESS && !light;
+    const xui_color ink = dark ? (xui_color){230,239,240,255} : (xui_color){24,35,39,255};
+    const xui_color surface = dark ? (xui_color){26,31,35,255} : (xui_color){245,245,245,255};
+    const xui_color side = dark ? (xui_color){32,40,44,255} : (xui_color){244,247,247,255};
+    const xui_color selected = dark ? (xui_color){37,75,72,255} : (xui_color){220,239,235,255};
+    const xui_color hover = dark ? (xui_color){46,61,65,255} : (xui_color){226,240,237,255};
+    const xui_color accent = dark ? (xui_color){113,218,198,255} : (xui_color){12,105,97,255};
+    const xui_color outline = dark ? (xui_color){82,101,106,255} : (xui_color){194,208,209,255};
+    const xui_color field = dark ? (xui_color){22,28,31,255} : (xui_color){255,255,255,255};
+    muted = dark ? (xui_color){181,198,201,255} : (xui_color){81,97,103,255};
+    banner = dark ? hover : (xui_color){241,246,247,255};
+    connected_banner = dark ? selected : (xui_color){226,242,237,255};
+    xui_theme theme = {
+        .tree = {side, hover, selected, ink, accent, 46, 12, 13, {0}},
+        .button = {side, hover, selected, accent, 12}, .control = {outline}
+    };
+    form_style = (xui_win32_form_style){surface, ink, accent, outline, side, selected, accent,
+        {surface, field, outline}};
+    const xui_layout_style styles[] = {
+        {.name="surface", .value.color=surface}, {.name="side", .value.color=side},
+        {.name="ink", .value.color=ink}, {.name="muted", .value.color=muted},
+        {.name="badge", .value.color=hover}, {.name="banner", .value.color=banner},
+        {.name="divider", .value.color=dark ? outline : (xui_color){220,228,229,255}},
+        {.name="outline", .value.color=outline},
+        {.name="primary", .kind=XUI_STYLE_BUTTON, .value.button={
+            {12,105,97,255}, {15,126,116,255}, {8,83,77,255}, {248,250,250,255}, 13}},
+        {.name="add", .kind=XUI_STYLE_BUTTON, .value.button={side, hover, selected, accent, 20}},
+        {.name="menu", .kind=XUI_STYLE_BUTTON, .value.button={selected, hover, side, ink, 16}}
+    };
+    if (!xui_window_set_theme(window, &theme) ||
+        !xui_window_apply_layout_styles(window, styles, sizeof(styles)/sizeof(*styles), NULL, 0)) ui_failed = true;
+    if (dark) xui_window_set_frame_colors(window, &surface, &ink, &outline);
 }
 
 static void refresh_profiles(void) {
@@ -44,7 +67,7 @@ static void refresh_profiles(void) {
     snprintf(count, sizeof(count), "%d", profile_count);
     caption("count", count);
     for (int i = 0; i < profile_count; ++i) {
-        snprintf(labels[i], sizeof(labels[i]), "%s\n%s", profiles[i].name, mode(&details[i]));
+        snprintf(labels[i], sizeof(labels[i]), "%.*s\n%s", PROFILE_NAME - 1, profiles[i].name, mode(&details[i]));
         nodes[i] = (xui_tree_node){profiles[i].tag, labels[i], 0, false};
     }
     if (!xui_window_set_nodes(window, widget("list"), nodes, profile_count, false))
@@ -71,6 +94,9 @@ static bool open_xui(void) {
     HICON icon = LoadIconW(GetModuleHandleW(NULL), L"XTUN_ICON");
     if (icon) xui_window_set_icon(window, icon);
     style_window();
+    if (!xui_window_set_shortcut(window, XUI_KEY_N, XUI_MOD_CONTROL, "add", XUI_INVALID_WIDGET) ||
+        !xui_window_set_shortcut(window, XUI_KEY_E, XUI_MOD_CONTROL, "edit", XUI_INVALID_WIDGET) ||
+        !xui_window_set_shortcut(window, XUI_KEY_L, XUI_MOD_CONTROL, "log", XUI_INVALID_WIDGET)) ui_failed = true;
     caption("details", text[TXT_DETAILS]);
     caption("menu", "⋮");
     caption("subtitle", text[TXT_SUBTITLE]);
@@ -98,9 +124,7 @@ static bool step_xui(bool smoke) {
 
 static void refresh_log(bool force) {
     xui_widget_id output = widget("output");
-    float scroll, limit;
-    if (!force && follow_log && xui_window_get_scroll(window, output, &scroll, &limit) &&
-        scroll + 0.5f < limit) {
+    if (!force && follow_log && !xui_window_tree_at_end(window, output)) {
         follow_log = false;
         xui_window_set_value(window, widget("follow"), false);
     }
@@ -112,7 +136,8 @@ static void refresh_log(bool force) {
         length += snprintf(output_text + length, sizeof(output_text) - length,
                            "%s%s", i ? "\r\n" : "", rows[i]);
     }
-    xui_window_scroll_mode mode = follow_log ? XUI_WINDOW_SCROLL_END : XUI_WINDOW_SCROLL_PRESERVE;
+    xui_window_scroll_mode mode = !follow_log ? XUI_WINDOW_SCROLL_PRESERVE :
+        force ? XUI_WINDOW_SCROLL_END : XUI_WINDOW_SCROLL_FOLLOW;
     if (!xui_window_append_lines(window, output, rows + line_count - pending_lines,
                                  pending_lines, LOG_LINES, mode)) ui_failed = true;
     pending_lines = 0;
@@ -125,13 +150,26 @@ static enum Action update_xui(int admin, bool *log_open, enum Dialog *dialog, in
         wchar_t message[512];
         bool remove = *dialog == REMOVE_DIALOG;
         MultiByteToWideChar(CP_UTF8, 0, text[remove ? TXT_REMOVE_HINT : error_text], -1, message, 512);
-        int result = MessageBoxW(owner, message, L"XTun", remove ?
-            MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION : MB_OK | MB_ICONERROR);
+        xui_win32_form_field field = {.label = remove ? L"删除配置" : L"错误", .value = message,
+            .style = ES_READONLY | ES_MULTILINE | WS_VSCROLL, .height = 82};
+        xui_win32_form form = {.title = L"XTun", .fields = &field, .field_count = 1,
+            .accept = remove ? L"删除" : L"确定", .cancel = L"取消", .show_cancel = remove, .default_cancel = remove};
+        if (!xui_window_push_shortcuts(window, XUI_INVALID_WIDGET)) return NONE;
+        INT_PTR result = xui_win32_form_show(owner, &form, &form_style);
+        xui_window_pop_shortcuts(window);
+        if (result == -1) ui_failed = true;
         *dialog = NO_DIALOG;
-        if (remove && result == IDYES) return CONFIRM_REMOVE;
+        if (remove && result == IDOK) return CONFIRM_REMOVE;
     }
     xui_window_event event;
     while (xui_window_poll_event(window, &event)) {
+        if (event.kind == XUI_WINDOW_SHORTCUT) {
+            if (!strcmp(event.data.name, "log")) *log_open = !*log_open;
+            else if (active < 0 && !strcmp(event.data.name, "add")) action = NEW_PROFILE;
+            else if (active < 0 && selected >= 0 && !strcmp(event.data.name, "edit")) action = EDIT;
+            if (action != NONE) break;
+            continue;
+        }
         if (event.kind != XUI_WINDOW_WIDGET) continue;
         xui_widget_id id = event.data.widget;
         if (id == widget("list") && event.data.node_id) {
@@ -174,10 +212,10 @@ static enum Action update_xui(int admin, bool *log_open, enum Dialog *dialog, in
         last_state = visible;
         xui_color dot = visible == CONNECTED ? (xui_color){26,129,82,255} :
                         visible == CLIENT_ERROR ? (xui_color){180,56,56,255} :
-                        visible == DISCONNECTED ? (xui_color){81,97,103,255} : (xui_color){173,113,24,255};
+                        visible == DISCONNECTED ? muted : (xui_color){173,113,24,255};
         xui_window_set_color(window, widget("dot"), dot);
         xui_window_set_color(window, widget("banner"), visible == CONNECTED ?
-            (xui_color){226,242,237,255} : (xui_color){241,246,247,255});
+            connected_banner : banner);
     }
     enable("add", active < 0);
     enable("connect", info && state != STOPPING && (current || (admin && info->available)));

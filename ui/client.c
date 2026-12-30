@@ -271,7 +271,11 @@ int main(int argc, char **argv) {
                         if (i == profile_count) break;
                     }
                 }
-                int result = client_config_edit(&edited, owner, true, creating);
+                int result = -1;
+                if (xui_window_push_shortcuts(window, XUI_INVALID_WIDGET)) {
+                    result = client_config_edit(&edited, owner, &form_style, true, creating);
+                    xui_window_pop_shortcuts(window);
+                }
                 if (result < 0) error = TXT_FILE_ERROR;
                 else if (result > 0) {
                     strcpy(keep, edited.tag);

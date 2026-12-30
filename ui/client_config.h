@@ -2,6 +2,7 @@
 #define XTUN_UI_CLIENT_CONFIG_H
 
 #include "config.h"
+#include "win32.h"
 
 enum { PROFILE_LIMIT = XT_TAG_LIMIT, PROFILE_PATH = 260, PROFILE_NAME = 128 };
 typedef struct {
@@ -16,6 +17,6 @@ typedef struct {
 const char *client_config_path(void);
 int client_configs_load(Profile profiles[PROFILE_LIMIT], ProfileInfo info[PROFILE_LIMIT]);
 int client_config_remove(const Profile *profile);
-int client_config_edit(Profile *profile, void *owner, int chinese, int creating);
+int client_config_edit(Profile *profile, HWND owner, const xui_win32_form_style *style, int chinese, int creating);
 
 #endif
