@@ -91,7 +91,7 @@ int main(int argc, char **argv) {
     const char *path = cfg.server ? XT_SERVER_CONFIG : XT_CLIENT_CONFIG;
     if (!xt_load_config(&cfg, path, tag)) return 1;
     int daemon_initialized = 0;
-#ifndef _WIN32
+#if defined(__linux__) && !defined(__ANDROID__)
     if (cfg.server && !cfg.check && !cfg.probe && !foreground) {
         /* Check log access before detaching so a bad path fails visibly. */
         FILE *log = fopen("server.log", "a");

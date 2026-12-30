@@ -397,19 +397,39 @@ void xt_device_close(XtDevice *d) {
 #include <errno.h>
 #include <time.h>
 #include <sys/ioctl.h>
-#include <sys/syscall.h>
 #include <sys/stat.h>
 #include <net/if.h>
+#ifdef __APPLE__
+#include <sys/kern_control.h>
+#include <sys/sys_domain.h>
+#include <sys/uio.h>
+#include <net/route.h>
+#include <net/if_utun.h>
+#else
+#include <sys/syscall.h>
 #include <linux/if_tun.h>
 #include <linux/netlink.h>
 #include <linux/rtnetlink.h>
+#endif
 
-struct XtDevice { int fd, index; char name[IFNAMSIZ]; XtRoute routes[XT_MAX_ROUTES]; unsigned route_count; };
+struct XtDevice {
+    int fd, index;
+    char name[IFNAMSIZ];
+#ifdef __APPLE__
+    uint32_t local;
+#endif
+    XtRoute routes[XT_MAX_ROUTES];
+    unsigned route_count;
+};
 uint64_t xt_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return (uint64_t)ts.tv_sec*1000 + ts.tv_nsec/1000000; }
 /* CLOCK_MONOTONIC is already ns-resolution and poll timeouts are hrtimer-backed. */
 void xt_time_begin(void) { }
 void xt_time_end(void) { }
 int xt_random(void *out, size_t n) {
+#ifdef __APPLE__
+    arc4random_buf(out, n);
+    return 1;
+#else
     size_t at = 0;
 #ifdef SYS_getrandom
     /* Use the kernel API directly: older glibc has no getrandom wrapper or
@@ -440,6 +460,7 @@ int xt_random(void *out, size_t n) {
     }
     if (close(fd)) ok = 0;
     return ok;
+#endif
 }
 int xt_key_write(const char *path, const void *data, size_t n) {
     int f = open(path, O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC, 0600);
@@ -450,6 +471,96 @@ int xt_key_write(const char *path, const void *data, size_t n) {
 }
 static void on_signal(int sig) { (void)sig; xt_stop = 1; }
 void xt_install_signals(void) { signal(SIGINT, on_signal); signal(SIGTERM, on_signal); }
+#ifdef __APPLE__
+static struct sockaddr_in ipv4_address(uint32_t ip) {
+    struct sockaddr_in a = {0};
+    a.sin_len = sizeof(a);
+    a.sin_family = AF_INET;
+    a.sin_addr.s_addr = htonl(ip);
+    return a;
+}
+
+static int route_change(XtDevice *d, const XtRoute *r, int add) {
+    /* A directly connected route uses the interface's local IP as gateway. */
+    struct {
+        struct rt_msghdr header;
+        struct sockaddr_in dst, gateway, mask;
+    } msg = {0};
+    msg.header.rtm_version = RTM_VERSION;
+    msg.header.rtm_type = add ? RTM_ADD : RTM_DELETE;
+    msg.header.rtm_index = d->index;
+    msg.header.rtm_flags = RTF_UP | RTF_STATIC;
+    msg.header.rtm_addrs = RTA_DST | RTA_GATEWAY;
+    msg.header.rtm_msglen = sizeof(msg);
+    msg.dst = ipv4_address(r->network);
+    msg.gateway = ipv4_address(d->local);
+    if (r->prefix == 32) {
+        msg.header.rtm_flags |= RTF_HOST;
+        msg.header.rtm_msglen -= sizeof(msg.mask);
+    } else {
+        msg.header.rtm_addrs |= RTA_NETMASK;
+        msg.mask = ipv4_address(r->mask);
+    }
+    int fd = socket(PF_ROUTE, SOCK_RAW, 0);
+    if (fd < 0) return 0;
+    int ok = write(fd, &msg, msg.header.rtm_msglen) == msg.header.rtm_msglen;
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    return ok;
+}
+
+XtDevice *xt_device_open(const XtConfig *c, char error[256]) {
+    XtDevice *d = calloc(1, sizeof(*d));
+    if (!d) { snprintf(error, 256, "out of memory"); return NULL; }
+    d->fd = socket(PF_SYSTEM, SOCK_DGRAM, SYSPROTO_CONTROL);
+    if (d->fd < 0 || fcntl(d->fd, F_SETFD, FD_CLOEXEC) < 0 ||
+        fcntl(d->fd, F_SETFL, O_NONBLOCK) < 0) goto bad;
+    struct ctl_info info = {0};
+    strlcpy(info.ctl_name, UTUN_CONTROL_NAME, sizeof(info.ctl_name));
+    if (ioctl(d->fd, CTLIOCGINFO, &info)) goto bad;
+    struct sockaddr_ctl ctl = {0};
+    ctl.sc_len = sizeof(ctl);
+    ctl.sc_family = AF_SYSTEM;
+    ctl.ss_sysaddr = AF_SYS_CONTROL;
+    ctl.sc_id = info.ctl_id;
+    socklen_t len = sizeof(d->name);
+    if (connect(d->fd, (struct sockaddr *)&ctl, sizeof(ctl)) ||
+        getsockopt(d->fd, SYSPROTO_CONTROL, UTUN_OPT_IFNAME, d->name, &len)) goto bad;
+    d->index = if_nametoindex(d->name);
+    if (!d->index) goto bad;
+    d->local = c->address;
+    struct ifaliasreq req = {0};
+    strlcpy(req.ifra_name, d->name, sizeof(req.ifra_name));
+    struct sockaddr_in local = ipv4_address(c->address);
+    struct sockaddr_in peer = ipv4_address(c->peer_address);
+    struct sockaddr_in mask = ipv4_address(UINT32_MAX);
+    memcpy(&req.ifra_addr, &local, sizeof(local));
+    memcpy(&req.ifra_broadaddr, &peer, sizeof(peer));
+    memcpy(&req.ifra_mask, &mask, sizeof(mask));
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+    if (s < 0) goto bad;
+    int rc = ioctl(s, SIOCAIFADDR, &req);
+    struct ifreq flags = {0};
+    strlcpy(flags.ifr_name, d->name, sizeof(flags.ifr_name));
+    if (!rc) rc = ioctl(s, SIOCGIFFLAGS, &flags);
+    if (!rc && !(flags.ifr_flags & IFF_UP)) {
+        flags.ifr_flags |= IFF_UP;
+        rc = ioctl(s, SIOCSIFFLAGS, &flags);
+    }
+    int saved = errno;
+    close(s);
+    errno = saved;
+    if (rc) goto bad;
+    if (!xt_device_set_mtu(d, XT_MTU, error)) { xt_device_close(d); return NULL; }
+    fprintf(stderr, "interface %s (name=%s)\n", d->name, c->name);
+    return d;
+bad:
+    snprintf(error, 256, "utun: %s", strerror(errno));
+    xt_device_close(d);
+    return NULL;
+}
+#else
 static int route_change(XtDevice *d, const XtRoute *r, int add) {
     struct {
         struct nlmsghdr h;
@@ -508,23 +619,52 @@ XtDevice *xt_device_open(const XtConfig *c, char error[256]) {
 bad:
     snprintf(error, 256, "%s", strerror(errno)); xt_device_close(d); return NULL;
 }
+#endif
 int xt_device_routes(XtDevice *d, const XtConfig *c, char error[256]) {
     for (unsigned i = 0; i < c->route_count; ++i) {
+#ifdef __APPLE__
+        /* SIOCAIFADDR creates the point-to-point peer host route. */
+        if (c->routes[i].prefix == 32 && c->routes[i].network == c->peer_address) continue;
+#endif
         if (!route_change(d, &c->routes[i], 1)) { snprintf(error, 256, "%s", strerror(errno)); return 0; }
         d->routes[d->route_count++] = c->routes[i];
     }
     return 1;
 }
 int xt_device_read(XtDevice *d, void *out, size_t cap) {
+#ifdef __APPLE__
+    uint32_t family;
+    unsigned char extra;
+    struct iovec vec[] = {{&family, sizeof(family)}, {out, cap}, {&extra, 1}};
+    ssize_t n = readv(d->fd, vec, 3);
+    if (n >= 0) {
+        if ((size_t)n <= sizeof(family) || (size_t)n > cap + sizeof(family) ||
+            ntohl(family) != AF_INET) return 0;
+        return (int)(n - sizeof(family));
+    }
+#else
     ssize_t n = read(d->fd, out, cap);
+#endif
     if (n < 0 && (errno == EAGAIN || errno == EINTR)) return 0;
     return (int)n;
 }
-int xt_device_write(XtDevice *d, const void *bytes, size_t n) { return (int)write(d->fd, bytes, n); }
+int xt_device_write(XtDevice *d, const void *bytes, size_t n) {
+#ifdef __APPLE__
+    uint32_t family = htonl(AF_INET);
+    struct iovec vec[] = {{&family, sizeof(family)}, {(void *)bytes, n}};
+    return writev(d->fd, vec, 2) == (ssize_t)(n + sizeof(family)) ? (int)n : -1;
+#else
+    return (int)write(d->fd, bytes, n);
+#endif
+}
 int xt_device_fd(const XtDevice *d) { return d->fd; }
 int xt_device_set_mtu(XtDevice *d, unsigned mtu, char error[256]) {
     if (mtu < XT_MTU || mtu > XT_MTU_MAX) { snprintf(error, 256, "invalid inner MTU"); return 0; }
+#ifdef __APPLE__
+    int s = socket(AF_INET, SOCK_DGRAM, 0);
+#else
     int s = socket(AF_INET, SOCK_DGRAM|SOCK_CLOEXEC, 0);
+#endif
     if (s < 0) { snprintf(error, 256, "%s", strerror(errno)); return 0; }
     struct ifreq req = {0}; strcpy(req.ifr_name, d->name); req.ifr_mtu = (int)mtu;
     int ok = ioctl(s, SIOCSIFMTU, &req) == 0;

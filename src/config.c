@@ -128,7 +128,11 @@ static int read_fields(XtConfig *c, const char *tag) {
         else return 0;
     }
 #ifndef _WIN32
-    if (c->full_tunnel) return 0;
+    if (c->full_tunnel || xt_cfg_value(tag, "dns")) {
+        fputs("This platform supports split routing only. Set full_tunnel=false "
+              "and omit dns. Only the peer and configured routes use the tunnel.\n", stderr);
+        return 0;
+    }
 #endif
     if (c->full_tunnel && (c->server || bind || !c->endpoint_address ||
         c->endpoint_address == c->address || c->endpoint_address == c->peer_address)) return 0;

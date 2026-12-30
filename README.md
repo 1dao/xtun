@@ -2,12 +2,12 @@
 
 XTun is an experimental encrypted IPv4 tunnel built on xnet2lua. Packet
 processing is implemented in C, with plain-text CFG configuration. Windows
-uses Wintun and Linux uses TUN. XTun uses its own protocol over DTLS; it does
+uses Wintun, Linux uses TUN and macOS uses utun. XTun uses its own protocol over DTLS; it does
 not interoperate with WireGuard.
 
 ## Current scope
 
-- Windows 10/11 x64 and Linux x64, one adapter per process and up to 16 clients per server.
+- Windows 10/11 x64, Linux x64 and experimental macOS CLI support, one adapter per process and up to 16 clients per server.
 - IPv4 full tunneling by default on Windows clients, with configurable split routes
   and optional per-adapter DNS on Windows clients.
 - DTLS 1.2 restricted to ECDHE-PSK with ChaCha20-Poly1305 and X25519.
@@ -41,6 +41,25 @@ make test
 ```
 
 On Windows use MinGW-w64 GCC and `mingw32-make`. On Linux use GCC and GNU Make.
+On macOS install Xcode Command Line Tools and run `make all test`. The macOS
+device test uses a datagram socket pair and requires no administrator privileges.
+
+Linux and macOS can run either peer. For a shared client configuration, set
+`full_tunnel=false`, omit `dns` and list any remote IPv4 networks in `routes`.
+Run these commands from the directory containing your configured `client.cfg`:
+
+```sh
+./bin/xtun client --check
+sudo ./bin/xtun client
+```
+
+Use `sudo ./bin/xtun server --foreground` with a trusted `server.cfg` on the
+other host. macOS allocates the actual `utunN` name dynamically and prints it
+on stderr. The configured `name` is only a label there. Check the selected
+interface with `route -n get 10.77.0.1` (substitute the peer address), ping
+the peer and verify the route disappears after Ctrl+C. Linux gateway hook
+examples use Linux-specific commands and must be omitted on macOS.
+
 Alternatively, on Windows with Visual Studio C++ x64 Build Tools installed:
 
 ```bat
@@ -321,7 +340,7 @@ are not installed by XTun. See `xtun --help` for paired configuration examples.
   `gap_filled` means arrival after requesting a missing packet; a late original
   can also fill that gap, so it does not by itself prove a retransmission helped.
 
-On Linux, optional server settings `PostUp` and `PostDown` run trusted shell
+On Linux and macOS, optional server settings `PostUp` and `PostDown` run trusted shell
 commands with the server's privileges. `PostUp` runs after the TUN interface
 is configured and before the session loop. A failed `PostUp` aborts startup
 and attempts `PostDown`. On normal shutdown, `PostDown` runs before adapter
@@ -338,8 +357,8 @@ IPv4 forwarding is still a system setting. The Linux integration test
 demonstrates these operations inside isolated network namespaces.
 
 Windows clients default to `full_tunnel=true`; omit `routes` for this mode.
-Set `full_tunnel=false` explicitly to use split routes. Linux clients and servers
-default to `false`. Keep `bind` unset or set to `0.0.0.0`. On the Linux server
+Set `full_tunnel=false` explicitly to use split routes. Linux and macOS clients
+and all servers only support `false`. Keep `bind` unset or set to `0.0.0.0`. On the Linux server
 set `local_networks=0.0.0.0/0` to authorize forwarding to arbitrary
 IPv4 destinations and receiving their replies. Configure Linux IP forwarding
 and NAT (or return routing) separately. The server still authorizes the
@@ -536,6 +555,6 @@ This implementation and tests do not constitute a security audit.
 On Linux, `xtun server` runs as a daemon by default and appends stdout/stderr
 to `server.log` in the working directory. Use `xtun server --foreground` for
 debugging, systemd, or external log redirection. `--check` and `--probe` remain
-in the foreground, as do Windows servers. Stop the daemon with SIGTERM for
+in the foreground, as do Windows and macOS servers. Stop the daemon with SIGTERM for
 normal route and hook cleanup. Configuration is validated before detaching;
 a later startup failure is reported in `server.log` (the launcher has already exited).

@@ -17,6 +17,7 @@ _build:
 else
 
 XNET_ROOT ?= core
+.DEFAULT_GOAL := all
 BIN_DIR ?= bin
 CC = gcc
 AR = ar
@@ -29,7 +30,16 @@ BUILD ?= build
 LDFLAGS += -static
 LDLIBS += -lws2_32 -lbcrypt -ladvapi32 -liphlpapi -lwinmm
 else
+ifeq ($(shell uname -s),Darwin)
+CC = clang
+BUILD ?= build/macos
+PLATFORM_TEST = $(BIN_DIR)/platform_macos_test
+$(BIN_DIR)/platform_macos_test: tests/platform_macos_test.c src/platform.c src/xtun.h
+	@mkdir -p $(BIN_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@
+else
 BUILD ?= build/linux
+endif
 LDLIBS += -lpthread -lm
 endif
 MBED_SRCS := $(wildcard $(XNET_ROOT)/3rd/mbedtls3/library/*.c)
@@ -65,8 +75,8 @@ endif
 test: $(BIN_DIR)/dtls_test$(EXT) $(BIN_DIR)/arq_test$(EXT) $(PLATFORM_TEST)
 	./$(BIN_DIR)/dtls_test$(EXT)
 	./$(BIN_DIR)/arq_test$(EXT)
-ifeq ($(OS),Windows_NT)
-	./$(BIN_DIR)/platform_windows_test.exe
+ifneq ($(PLATFORM_TEST),)
+	./$(PLATFORM_TEST)
 endif
 $(BUILD)/mbed/%.o: $(XNET_ROOT)/3rd/mbedtls3/library/%.c
 	@mkdir -p $(BUILD)/mbed
@@ -111,12 +121,14 @@ gui xui:
 	@echo "The XTun GUI is available on Windows." && exit 1
 endif
 clean:
+	$(RM) $(BIN_DIR)/platform_macos_test
 	$(RM) $(BUILD)/core/*.o $(BUILD)/core/*.d $(BUILD)/app/*.o $(BUILD)/app/*.d $(BUILD)/mbed/*.o $(BUILD)/mbed/*.d $(BUILD)/mbedtls.a $(BIN_DIR)/xtun$(EXT) $(BIN_DIR)/dtls_test$(EXT) $(BIN_DIR)/arq_test$(EXT)
 ifeq ($(OS),Windows_NT)
 	$(RM) $(BIN_DIR)/xtun_xui.exe $(BIN_DIR)/platform_windows_test.exe
 	$(RM) $(BUILD)/ui/xui.o $(BUILD)/ui/xtun-main.o $(BUILD)/ui/xtun-main.d
 endif
 clean-intermediates:
+	$(RM) $(BIN_DIR)/platform_macos_test.d
 	$(RM) $(BIN_DIR)/xtun.d $(BIN_DIR)/dtls_test.d $(BIN_DIR)/arq_test.d $(BIN_DIR)/platform_windows_test.d
 ifeq ($(OS),Windows_NT)
 	$(RM) $(BIN_DIR)/xtun.exp $(BIN_DIR)/xtun.lib $(BIN_DIR)/xtun.ilk $(BIN_DIR)/xtun_xui.exp $(BIN_DIR)/xtun_xui.lib $(BIN_DIR)/xtun_xui.ilk
