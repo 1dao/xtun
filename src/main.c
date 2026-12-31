@@ -4,6 +4,10 @@
 #include "xtun.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 static void print_help(FILE *out) {
     fputs("XTun: DTLS encrypted IPv4 tunnel\n"
@@ -85,11 +89,21 @@ int main(int argc, char **argv) {
         else if (!cfg.server && !cfg.check && !cfg.probe && !cfg.managed &&
                  !strcmp(argv[i], "--gui-child") &&
                  GetFileType(GetStdHandle(STD_INPUT_HANDLE)) == FILE_TYPE_PIPE) cfg.managed = 1;
+#elif defined(__APPLE__)
+        else if (!cfg.server && !cfg.check && !cfg.probe && !cfg.managed &&
+                 !strcmp(argv[i], "--gui-child")) {
+            struct stat input;
+            if (fstat(STDIN_FILENO, &input) == 0 && S_ISFIFO(input.st_mode)) cfg.managed = 1;
+            else { fputs("unknown option\n", stderr); return 1; }
+        }
 #endif
         else { fputs("unknown option\n", stderr); return 1; }
     }
     const char *path = cfg.server ? XT_SERVER_CONFIG : XT_CLIENT_CONFIG;
     if (!xt_load_config(&cfg, path, tag)) return 1;
+#ifdef __APPLE__
+    if (cfg.managed) setvbuf(stdout, NULL, _IOLBF, 0);
+#endif
     int daemon_initialized = 0;
 #if defined(__linux__) && !defined(__ANDROID__)
     if (cfg.server && !cfg.check && !cfg.probe && !foreground) {

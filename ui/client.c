@@ -1,7 +1,12 @@
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <time.h>
+#include <unistd.h>
+#endif
 #include "xui.h"
 #include "process.h"
 #include "tray.h"
@@ -11,6 +16,13 @@
 
 enum { LOG_LINES = 120, LINE_SIZE = 1024 };
 enum ConnectionState { DISCONNECTED, CONNECTING, CONNECTED, RECONNECTING, STOPPING, CLIENT_ERROR };
+#ifdef _WIN32
+#define START_ERROR_ZH "无法启动 XTun，Windows 错误码：%lu。"
+#define START_ERROR_EN "Cannot start XTun (Windows error %lu)."
+#else
+#define START_ERROR_ZH "无法启动 XTun，系统错误码：%lu。"
+#define START_ERROR_EN "Cannot start XTun (system error %lu)."
+#endif
 #define UI_TEXT(X) \
     X(DISCONNECTED, "未连接", "Disconnected") \
     X(CONNECTING, "正在连接…", "Connecting...") \
@@ -55,7 +67,7 @@ enum ConnectionState { DISCONNECTED, CONNECTING, CONNECTED, RECONNECTING, STOPPI
     X(FILE_ERROR, "无法读取所选配置文件的路径。", "Cannot use the selected configuration path.") \
     X(START_LOG, "正在启动 XTun 客户端。", "Starting XTun client.") \
     X(EXIT_LOG, "客户端已退出，退出码：%lu。", "Client exited with code %lu.") \
-    X(START_ERROR, "无法启动 XTun，Windows 错误码：%lu。", "Cannot start XTun (Windows error %lu).")
+    X(START_ERROR, START_ERROR_ZH, START_ERROR_EN)
 #define TEXT_ID(id, zh, en) TXT_##id,
 #define TEXT_ZH(id, zh, en) zh,
 enum TextId { UI_TEXT(TEXT_ID) };
@@ -68,7 +80,22 @@ static Profile profiles[PROFILE_LIMIT];
 static ProfileInfo details[PROFILE_LIMIT];
 static int profile_count, selected = -1, active = -1, pending = -1, failed = -1;
 
-static double elapsed_seconds(void) { return GetTickCount64() / 1000.0; }
+static double elapsed_seconds(void) {
+#ifdef _WIN32
+    return GetTickCount64() / 1000.0;
+#else
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec + now.tv_nsec / 1000000000.0;
+#endif
+}
+static void sleep_ms(unsigned ms) {
+#ifdef _WIN32
+    Sleep(ms);
+#else
+    usleep(ms * 1000);
+#endif
+}
 static char lines[LOG_LINES][LINE_SIZE], partial[LINE_SIZE];
 static unsigned next_line, partial_len;
 static int pending_lines;
@@ -161,7 +188,7 @@ static void start_profile(int index) {
 }
 /* src/main.c is compiled a second time with its entry point renamed. */
 int xt_cli_main(int argc, char **argv);
-int main(int argc, char **argv) {
+static int run_client(int argc, char **argv) {
     if (argc > 1 && !strcmp(argv[1], "--tunnel-worker"))
         return xt_cli_main(argc - 1, argv + 1);
     int smoke = argc == 2 && !strcmp(argv[1], "--smoke");
@@ -189,7 +216,22 @@ int main(int argc, char **argv) {
     }
     if (!open_xui()) return 1;
     if (!ui_tray_init(owner, true)) log_line(text[TXT_TRAY_ERROR]);
-    for (int frames = 0; !closing || active >= 0; ++frames) {
+#ifdef __APPLE__
+    else if (smoke) {
+        NSWindow *native = (__bridge NSWindow *)owner;
+        ui_tray_close_to_tray(1);
+        [native performClose:nil];
+        if (native.visible || xui_window_closed(window)) ui_failed = true;
+        ui_tray_show();
+        if (!native.visible || xui_window_closed(window)) ui_failed = true;
+        ui_tray_close_to_tray(0);
+    }
+#endif
+    for (int frames = 0; !closing || active >= 0; ++frames)
+#ifdef __APPLE__
+    @autoreleasepool
+#endif
+    {
         int tray_events = ui_tray_poll();
         if (tray_events & UI_TRAY_SHOW) ui_tray_show();
         bool quit = closing || !step_xui(smoke);
@@ -202,8 +244,13 @@ int main(int argc, char **argv) {
         if (active >= 0) {
             char output[4096];
             unsigned long exit_code = 0;
-            int running = ui_poll(output, sizeof(output), &exit_code);
-            consume(output, state == STOPPING);
+            int running;
+            /* Drain bursts without starving input or redraws. */
+            for (int chunk = 0; chunk < 32; ++chunk) {
+                running = ui_poll(output, sizeof(output), &exit_code);
+                consume(output, state == STOPPING);
+                if (!running || !output[0]) break;
+            }
             ui_log_flush();
             if (!running) {
                 if (partial_len) consume("\n", state == STOPPING);
@@ -223,7 +270,7 @@ int main(int argc, char **argv) {
                 cleanup_failed = false;
             }
         }
-        if (closing) { Sleep(10); continue; }
+        if (closing) { sleep_ms(10); continue; }
         enum Action action = update_xui(admin, &log_open, &dialog, error_text);
         if (smoke) {
             const char *name = xui_window_get_text(window, widget("name"));
@@ -302,4 +349,12 @@ int main(int argc, char **argv) {
     xui_window_destroy(window);
     if (ui_failed) return 1;
     return 0;
+}
+
+int main(int argc, char **argv) {
+#ifdef __APPLE__
+    @autoreleasepool { return run_client(argc, argv); }
+#else
+    return run_client(argc, argv);
+#endif
 }

@@ -270,8 +270,9 @@ static bool editor_submit(void *context, HWND dialog, bool saving) {
     return false;
 }
 
-int client_config_edit(Profile *profile, HWND owner, const xui_win32_form_style *style, int chinese, int creating) {
-    Editor editor = {.profile = profile, .chinese = chinese, .creating = creating, .style = style};
+int client_config_edit(Profile *profile, ui_window_owner owner, const void *style, int chinese, int creating) {
+    Editor editor = {.profile = profile, .chinese = chinese, .creating = creating,
+                     .style = (const xui_win32_form_style *)style};
     WCHAR name[PROFILE_NAME], tag[XT_TAG_SIZE];
     if (!editor_read(&editor) ||
         !MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, profile->name, -1, name, PROFILE_NAME) ||

@@ -1,6 +1,6 @@
-/* Windows presentation for the shared client controller. */
+/* Shared presentation for the shared client controller. */
 static xui_window *window;
-static HWND owner;
+static ui_window_owner owner;
 static bool ui_failed;
 static char output_text[LOG_LINES * (LINE_SIZE + 2)];
 
@@ -20,14 +20,22 @@ static void enable(const char *id, bool value) {
         xui_window_set_enabled(window, control, value);
 }
 
+#ifdef _WIN32
 static xui_win32_form_style form_style;
+#else
+#include "client_xui_mac.inl"
+#endif
 static xui_color banner, connected_banner, muted;
 
 static void style_window(void) {
+#ifdef _WIN32
     DWORD light = 1, size = sizeof(light);
     bool dark = RegGetValueW(HKEY_CURRENT_USER,
         L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
         L"AppsUseLightTheme", RRF_RT_REG_DWORD, NULL, &light, &size) == ERROR_SUCCESS && !light;
+#else
+    bool dark = mac_dark_mode();
+#endif
     const xui_color ink = dark ? (xui_color){230,239,240,255} : (xui_color){24,35,39,255};
     const xui_color surface = dark ? (xui_color){26,31,35,255} : (xui_color){245,245,245,255};
     const xui_color side = dark ? (xui_color){32,40,44,255} : (xui_color){244,247,247,255};
@@ -43,8 +51,12 @@ static void style_window(void) {
         .tree = {side, hover, selected, ink, accent, 46, 12, 13, {0}},
         .button = {side, hover, selected, accent, 12}, .control = {outline}
     };
+#ifdef _WIN32
     form_style = (xui_win32_form_style){surface, ink, accent, outline, side, selected, accent,
         {surface, field, outline}};
+#else
+    form_style = (xui_form_style){surface, ink, accent, outline, side, selected, accent, field};
+#endif
     const xui_layout_style styles[] = {
         {.name="surface", .value.color=surface}, {.name="side", .value.color=side},
         {.name="ink", .value.color=ink}, {.name="muted", .value.color=muted},
@@ -58,7 +70,9 @@ static void style_window(void) {
     };
     if (!xui_window_set_theme(window, &theme) ||
         !xui_window_apply_layout_styles(window, styles, sizeof(styles)/sizeof(*styles), NULL, 0)) ui_failed = true;
+#ifdef _WIN32
     if (dark) xui_window_set_frame_colors(window, &surface, &ink, &outline);
+#endif
 }
 
 static void refresh_profiles(void) {
@@ -67,7 +81,13 @@ static void refresh_profiles(void) {
     snprintf(count, sizeof(count), "%d", profile_count);
     caption("count", count);
     for (int i = 0; i < profile_count; ++i) {
+#ifdef _WIN32
         snprintf(labels[i], sizeof(labels[i]), "%.*s\n%s", PROFILE_NAME - 1, profiles[i].name, mode(&details[i]));
+#else
+        /* The Metal text layout lacks hard line breaks; keep one row per profile. */
+        snprintf(labels[i], sizeof(labels[i]), "%.*s · %s",
+                 PROFILE_NAME - 1, profiles[i].name, mode(&details[i]));
+#endif
         nodes[i] = (xui_tree_node){profiles[i].tag, labels[i], 0, false};
     }
     if (!xui_window_set_nodes(window, widget("list"), nodes, profile_count, false))
@@ -77,26 +97,36 @@ static void refresh_profiles(void) {
 }
 
 static bool open_xui(void) {
+#ifdef _WIN32
     HRSRC layout = FindResourceW(NULL, MAKEINTRESOURCEW(101), MAKEINTRESOURCEW(10));
     if (!layout) return false;
+#endif
     window = xui_window_open(736, 464, "XTun");
     if (!window) return false;
     owner = xui_window_native_handle(window);
     char error[512] = {0};
+#ifdef _WIN32
     if (!owner || !xui_window_load_layout(window, LockResource(LoadResource(NULL, layout)),
                                            SizeofResource(NULL, layout), error, sizeof(error))) {
+#else
+    if (!owner || !xui_window_load_layout(window, (const char *)xtun_layout_json,
+                                          xtun_layout_json_len, error, sizeof(error))) {
+#endif
         fprintf(stderr, "XTun layout: %s\n", error);
         xui_window_destroy(window);
         return false;
     }
     if (!xui_window_set_size_limits(window, 680, 450, 0, 0) ||
         !xui_window_attach_tree_action(window, widget("list"), widget("menu"), 2)) ui_failed = true;
+#ifdef _WIN32
     HICON icon = LoadIconW(GetModuleHandleW(NULL), L"XTUN_ICON");
     if (icon) xui_window_set_icon(window, icon);
+#endif
     style_window();
-    if (!xui_window_set_shortcut(window, XUI_KEY_N, XUI_MOD_CONTROL, "add", XUI_INVALID_WIDGET) ||
-        !xui_window_set_shortcut(window, XUI_KEY_E, XUI_MOD_CONTROL, "edit", XUI_INVALID_WIDGET) ||
-        !xui_window_set_shortcut(window, XUI_KEY_L, XUI_MOD_CONTROL, "log", XUI_INVALID_WIDGET)) ui_failed = true;
+    unsigned primary = xui_window_primary_modifier();
+    if (!xui_window_set_shortcut(window, XUI_KEY_N, primary, "add", XUI_INVALID_WIDGET) ||
+        !xui_window_set_shortcut(window, XUI_KEY_E, primary, "edit", XUI_INVALID_WIDGET) ||
+        !xui_window_set_shortcut(window, XUI_KEY_L, primary, "log", XUI_INVALID_WIDGET)) ui_failed = true;
     caption("details", text[TXT_DETAILS]);
     caption("menu", "⋮");
     caption("subtitle", text[TXT_SUBTITLE]);
@@ -147,6 +177,7 @@ static void refresh_log(bool force) {
 static enum Action update_xui(int admin, bool *log_open, enum Dialog *dialog, int error_text) {
     enum Action action = NONE;
     if (*dialog != NO_DIALOG) {
+#ifdef _WIN32
         wchar_t message[512];
         bool remove = *dialog == REMOVE_DIALOG;
         MultiByteToWideChar(CP_UTF8, 0, text[remove ? TXT_REMOVE_HINT : error_text], -1, message, 512);
@@ -160,6 +191,16 @@ static enum Action update_xui(int admin, bool *log_open, enum Dialog *dialog, in
         if (result == -1) ui_failed = true;
         *dialog = NO_DIALOG;
         if (remove && result == IDOK) return CONFIRM_REMOVE;
+#else
+        bool remove = *dialog == REMOVE_DIALOG;
+        NSString *message = [NSString stringWithUTF8String:text[remove ? TXT_REMOVE_HINT : error_text]];
+        if (!xui_window_push_shortcuts(window, XUI_INVALID_WIDGET)) return NONE;
+        NSModalResponse result = mac_alert(remove ? @"删除配置" : @"错误", message,
+            remove ? @"删除" : @"确定", @"取消", remove);
+        xui_window_pop_shortcuts(window);
+        *dialog = NO_DIALOG;
+        if (remove && result == NSAlertFirstButtonReturn) return CONFIRM_REMOVE;
+#endif
     }
     xui_window_event event;
     while (xui_window_poll_event(window, &event)) {

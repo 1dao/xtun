@@ -7,6 +7,11 @@
 #include <string.h>
 #include <time.h>
 #include <stdarg.h>
+#ifdef __APPLE__
+#include <errno.h>
+#include <poll.h>
+#include <unistd.h>
+#endif
 #define XT_QUEUE 64
 #define XT_READ_BUDGET 32
 /* Linux clamps SO_RCVBUF/SO_SNDBUF to 2x rmem_max and ignores the rest. */
@@ -1196,6 +1201,25 @@ int xt_run(const XtConfig *cfg) {
         if (cfg->managed && !PeekNamedPipe(GetStdHandle(STD_INPUT_HANDLE), NULL, 0, NULL, NULL, NULL)) {
             xt_stop = 1;
             break;
+        }
+#elif defined(__APPLE__)
+        if (cfg->managed) {
+            struct pollfd input = {.fd = STDIN_FILENO, .events = POLLIN};
+            int ready;
+            do ready = poll(&input, 1, 0); while (ready < 0 && errno == EINTR);
+            if (ready > 0 && (input.revents & (POLLHUP | POLLERR | POLLNVAL))) {
+                xt_stop = 1;
+                break;
+            }
+            if (ready > 0 && (input.revents & POLLIN)) {
+                char discard[64];
+                ssize_t n;
+                do n = read(STDIN_FILENO, discard, sizeof(discard)); while (n < 0 && errno == EINTR);
+                if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+                    xt_stop = 1;
+                    break;
+                }
+            }
         }
 #endif
         t->now = xt_now();

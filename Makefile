@@ -34,6 +34,10 @@ ifeq ($(shell uname -s),Darwin)
 CC = clang
 BUILD ?= build/macos
 PLATFORM_TEST = $(BIN_DIR)/platform_macos_test
+MAC_GUI_TEST = $(BIN_DIR)/gui_macos_test
+XUI_LIB = 3rd/xui/bin/libxui_window.a
+XUI_FRAMEWORKS = -framework AppKit -framework MetalKit -framework Metal -framework CoreText \
+	-framework CoreGraphics -framework ImageIO -framework QuartzCore
 $(BIN_DIR)/platform_macos_test: tests/platform_macos_test.c src/platform.c src/xtun.h
 	@mkdir -p $(BIN_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@
@@ -72,11 +76,14 @@ $(BIN_DIR)/platform_windows_test.exe: tests/platform_windows_test.c src/platform
 	@mkdir -p $(BIN_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(CORE_OBJS) $(WINTUN_RESOURCE) $(LDLIBS) -o $@
 endif
-test: $(BIN_DIR)/dtls_test$(EXT) $(BIN_DIR)/arq_test$(EXT) $(PLATFORM_TEST)
+test: $(BIN_DIR)/dtls_test$(EXT) $(BIN_DIR)/arq_test$(EXT) $(PLATFORM_TEST) $(MAC_GUI_TEST)
 	./$(BIN_DIR)/dtls_test$(EXT)
 	./$(BIN_DIR)/arq_test$(EXT)
 ifneq ($(PLATFORM_TEST),)
 	./$(PLATFORM_TEST)
+endif
+ifneq ($(MAC_GUI_TEST),)
+	./$(MAC_GUI_TEST)
 endif
 $(BUILD)/mbed/%.o: $(XNET_ROOT)/3rd/mbedtls3/library/%.c
 	@mkdir -p $(BUILD)/mbed
@@ -116,19 +123,54 @@ $(BUILD)/ui/xui.o: ui/xui.rc ui/xtun.layout.json ui/xui.manifest ui/xtun.ico Mak
 $(BIN_DIR)/xtun_xui.exe: xui-lib ui/client.c ui/process.c ui/tray.c ui/client_config.c $(BUILD)/ui/xtun-main.o $(TEST_APP_OBJS) $(CORE_OBJS) $(BUILD)/mbedtls.a $(WINTUN_RESOURCE) $(BUILD)/ui/xui.o
 	@mkdir -p $(BIN_DIR)
 	$(CC) $(CPPFLAGS) $(filter-out -MMD -MP,$(CFLAGS)) $(LDFLAGS) -I3rd/xui -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -mwindows $(filter %.c %.o %.a,$^) 3rd/xui/bin/mingw/libxui_window.a -ld3d11 -ldxgi -ld2d1 -ldwrite -lshell32 -lgdi32 -lcomctl32 -ldwmapi -lole32 -luuid -lwindowscodecs $(LDLIBS) -o $@
+else ifeq ($(shell uname -s),Darwin)
+.PHONY: xui-lib
+xui-lib:
+	$(MAKE) -C 3rd/xui window
+$(MAC_GUI_TEST): tests/gui_macos_test.m ui/client_config_mac.m $(BUILD)/ui/process_mac.o $(BUILD)/app/config.o $(CORE_OBJS)
+	@mkdir -p $(BIN_DIR)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) -fobjc-arc $< $(filter %.o,$^) -framework AppKit $(LDLIBS) -o $@
+MAC_GUI_OBJS = $(BUILD)/ui/xtun-main.o $(BUILD)/ui/client.o $(BUILD)/ui/process_mac.o \
+	$(BUILD)/ui/tray_mac.o $(BUILD)/ui/client_config_mac.o $(BUILD)/ui/layout_data.o
+$(BUILD)/ui/xtun-main.o: src/main.c src/config.h src/xtun.h
+	@mkdir -p $(BUILD)/ui
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Dmain=xt_cli_main -c $< -o $@
+$(BUILD)/ui/%.o: ui/%.c
+	@mkdir -p $(BUILD)/ui
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I3rd/xui -c $< -o $@
+$(BUILD)/ui/%.o: ui/%.m
+	@mkdir -p $(BUILD)/ui
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I3rd/xui -fobjc-arc -c $< -o $@
+$(BUILD)/ui/client.o: ui/client.c ui/client_xui.inl ui/client_xui_mac.inl ui/process.h ui/tray.h ui/client_config.h
+	@mkdir -p $(BUILD)/ui
+	$(CC) $(CPPFLAGS) $(CFLAGS) -I3rd/xui -x objective-c -fobjc-arc -c $< -o $@
+$(BUILD)/ui/layout_data.c: ui/xtun.layout.json
+	@mkdir -p $(BUILD)/ui
+	/usr/bin/xxd -i -n xtun_layout_json $< > $@
+$(BUILD)/ui/layout_data.o: $(BUILD)/ui/layout_data.c
+	@mkdir -p $(BUILD)/ui
+	$(CC) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+gui xui: $(BIN_DIR)/xtun_xui
+$(BIN_DIR)/xtun_xui: xui-lib $(MAC_GUI_OBJS) $(TEST_APP_OBJS) $(CORE_OBJS) $(BUILD)/mbedtls.a
+	@mkdir -p $(BIN_DIR)
+	$(CC) $(CFLAGS) $(LDFLAGS) $(MAC_GUI_OBJS) $(TEST_APP_OBJS) $(CORE_OBJS) $(BUILD)/mbedtls.a $(XUI_LIB) $(XUI_FRAMEWORKS) $(LDLIBS) -o $@
 else
 gui xui:
-	@echo "The XTun GUI is available on Windows." && exit 1
+	@echo "The XTun GUI is available on Windows and macOS." && exit 1
 endif
 clean:
-	$(RM) $(BIN_DIR)/platform_macos_test
+	$(RM) $(BIN_DIR)/platform_macos_test $(BIN_DIR)/gui_macos_test
 	$(RM) $(BUILD)/core/*.o $(BUILD)/core/*.d $(BUILD)/app/*.o $(BUILD)/app/*.d $(BUILD)/mbed/*.o $(BUILD)/mbed/*.d $(BUILD)/mbedtls.a $(BIN_DIR)/xtun$(EXT) $(BIN_DIR)/dtls_test$(EXT) $(BIN_DIR)/arq_test$(EXT)
+ifneq ($(OS),Windows_NT)
+	$(RM) $(BIN_DIR)/xtun_xui
+	$(RM) $(BUILD)/ui/*.o $(BUILD)/ui/*.d $(BUILD)/ui/layout_data.c
+endif
 ifeq ($(OS),Windows_NT)
 	$(RM) $(BIN_DIR)/xtun_xui.exe $(BIN_DIR)/platform_windows_test.exe
 	$(RM) $(BUILD)/ui/xui.o $(BUILD)/ui/xtun-main.o $(BUILD)/ui/xtun-main.d
 endif
 clean-intermediates:
-	$(RM) $(BIN_DIR)/platform_macos_test.d
+	$(RM) $(BIN_DIR)/platform_macos_test.d $(BIN_DIR)/gui_macos_test.d
 	$(RM) $(BIN_DIR)/xtun.d $(BIN_DIR)/dtls_test.d $(BIN_DIR)/arq_test.d $(BIN_DIR)/platform_windows_test.d
 ifeq ($(OS),Windows_NT)
 	$(RM) $(BIN_DIR)/xtun.exp $(BIN_DIR)/xtun.lib $(BIN_DIR)/xtun.ilk $(BIN_DIR)/xtun_xui.exp $(BIN_DIR)/xtun_xui.lib $(BIN_DIR)/xtun_xui.ilk

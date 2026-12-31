@@ -7,7 +7,7 @@ not interoperate with WireGuard.
 
 ## Current scope
 
-- Windows 10/11 x64, Linux x64 and experimental macOS CLI support, one adapter per process and up to 16 clients per server.
+- Windows 10/11 x64, Linux x64 and macOS CLI/desktop GUI support, one adapter per process and up to 16 clients per server.
 - IPv4 full tunneling by default on Windows clients, with configurable split routes
   and optional per-adapter DNS on Windows clients.
 - DTLS 1.2 restricted to ECDHE-PSK with ChaCha20-Poly1305 and X25519.
@@ -41,8 +41,11 @@ make test
 ```
 
 On Windows use MinGW-w64 GCC and `mingw32-make`. On Linux use GCC and GNU Make.
-On macOS install Xcode Command Line Tools and run `make all test`. The macOS
-device test uses a datagram socket pair and requires no administrator privileges.
+On macOS install Xcode Command Line Tools and run `make all test` for the
+command-line program and `make gui` (alias `make xui`) for the desktop client.
+The macOS device test uses a datagram socket pair and requires no administrator
+privileges. The desktop client links the prebuilt
+`3rd/xui/bin/libxui_window.a` with AppKit and Metal; no extra packages are needed.
 
 Linux and macOS can run either peer. For a shared client configuration, set
 `full_tunnel=false`, omit `dns` and list any remote IPv4 networks in `routes`.
@@ -84,8 +87,8 @@ system TLS library is needed. The output is `bin/xtun.exe` or `bin/xtun`.
 The DTLS wrapper is owned by XTun in `src/xdtls.c` and `src/xdtls.h`;
 `core/` supplies the unchanged xnet2lua networking and third-party libraries.
 `XNET_ROOT=/path/to/xnet2lua` can select a different core checkout.
-Windows and Linux object directories are separate, allowing WSL and Windows
-builds in the same checkout.
+Windows, Linux and macOS object directories are separate, allowing WSL and
+Windows builds in the same checkout.
 
 Windows builds automatically obtain the official signed x64 Wintun 0.14.1 DLL
 using `tools/get_wintun.ps1`, verifying the pinned archive/DLL SHA-256 and
@@ -125,8 +128,9 @@ following. Check the follow option to jump back to the latest messages.
 Run `bin\xtun_xui.exe --smoke` to test startup with a sample profile without connecting.
 
 `make` still builds the separate console program (`xtun.exe` on Windows,
-`xtun` on Linux). Use `mingw32-make all gui` to build both Windows programs.
-macOS tunnel support is not implemented.
+`xtun` on Linux and macOS). Use `mingw32-make all gui` to build both Windows
+programs, or `make all gui` on macOS to build the console program and desktop
+client together.
 
 The GUI requests administrator privileges automatically through its embedded
 manifest. Launching it normally displays the Windows UAC prompt when elevation
@@ -168,6 +172,70 @@ enabled. Disable the checkbox to remove the entry. Startup opens the interface;
 it does not connect automatically or elevate privileges. Connecting still
 requires running XTun as administrator. Re-enable the option after moving the
 executable or configuration directory.
+
+## macOS desktop client
+
+The macOS desktop client uses the same xui layout (`ui/xtun.layout.json`) and
+shared controller as the Windows client, with native AppKit dialogs, menus,
+status item and Objective-C ARC host integration. Build it with:
+
+```sh
+git submodule update --init --recursive
+make gui
+```
+
+The output is `bin/xtun_xui`; the layout is embedded at build time and the
+tunnel engine, core networking and mbedTLS are linked directly into the
+executable. Connections run in a hidden copy of the same executable, preserving
+pipe-based logging and graceful worker shutdown. Run
+`./bin/xtun_xui --smoke` to test startup with a sample profile without
+connecting.
+
+The client reads the macOS appearance at startup. Use Command+N to create a
+profile, Command+E to edit the selected profile and Command+L to toggle the log.
+Profile changes are available while disconnected. Scrolling up pauses log
+following. Check the follow option to jump back to the latest messages.
+
+macOS creates `utun` devices and routes only as root. Launch the GUI as root
+from the directory containing `client.cfg`, for example:
+
+```sh
+sudo ./bin/xtun_xui
+```
+
+Without root the window still opens for viewing and profile management, but
+connecting is disabled and the status area asks you to run as administrator.
+macOS clients support split routing only: configure tagged profiles with
+`full_tunnel=false` (or omit it) and omit `dns`. Keep `client.cfg` in a
+directory writable by your user; when started with `sudo`, the GUI preserves an
+existing file's owner and creates a new file owned by
+the directory owner. Saved profiles use mode `0600` to protect the PSK.
+
+Use **+** beside the profile list to add a connection to that `client.cfg`. The
+editor provides a native multiline CFG field; do not add a tag prefix or `label`
+inside it. The first save creates the file if needed. Removing a connection
+asks for confirmation and deletes its tagged fields; a top-level shared `psk`
+remains in the CFG. In **Start at sign-in** (`开机启动`) the GUI writes
+`~/Library/LaunchAgents/com.xtun.gui.plist` with `RunAtLoad` and the current
+executable, configuration directory and `--autostart` argument. When launched
+with `sudo`, it manages the invoking user's (`SUDO_USER`) LaunchAgent. Disable
+the checkbox to remove the plist. Startup opens the interface without
+connecting automatically or elevating privileges; connecting still requires
+starting the GUI as root. Re-enable after moving the executable or
+configuration directory, and sign in again for the new agent to load.
+
+Selecting a profile shows its routing mode and tunnel addresses. Only one
+profile runs at a time; switching stops the current worker before starting the
+next. While a client is active, closing the window hides it and keeps the
+tunnel running. The menu bar status item restores the window on left-click;
+right-click (or Control-click) opens **Show window** (`显示窗口`) and
+**Exit** (`退出`). Quitting, the application menu and Dock reopen are also
+handled: exit asks the worker to stop normally and waits for network cleanup
+before terminating the GUI. Closing an idle window exits normally. If the
+status item cannot be created, closing the window stops the client and exits.
+A background client error restores the window and opens the log; expand the log
+panel to view or copy recent messages. Upload/download rates count inner IP
+traffic and continue updating while the window is hidden.
 
 ## Configure and run
 
@@ -315,11 +383,12 @@ are not installed by XTun. See `xtun --help` for paired configuration examples.
   No keys or packet contents are logged. Logging can affect timing, so disable
   it for throughput comparisons. A `gap_filled` event may still be a late original;
   correlate sequence numbers with the sender's `repair_sent` events when debugging.
-- Windows GUI file logging is off by default. Set `client_log=1` in the
+- GUI file logging is off by default. Set `client_log=1` in the
   profile editor or `work.client_log=1` in `client.cfg` for the tag `work`,
-  then reconnect. The GUI appends timestamped worker output and traffic counters to
-  `client.log` beside `client.cfg`. At 16 MiB it replaces `client.log.bak`
-  with the previous log. Periodic counters stay out of the GUI log view.
+  then reconnect. The Windows and macOS GUIs append timestamped worker output
+  and traffic counters to `client.log` beside `client.cfg`. At 16 MiB it
+  replaces `client.log.bak` with the previous log. Periodic counters stay out
+  of the GUI log view.
 - `stats_interval` sets the seconds between `LIVE_STATS` reports. Zero (default)
   selects one second when GUI file logging is enabled and disables periodic reports otherwise.
   Diagnostics include `dtls_write_pending`, DTLS receive slots used/free,
