@@ -52,7 +52,7 @@ static void print_help(FILE *out) {
           "forwarding on BOTH peers. On each LAN gateway, route the remote LAN\n"
           "via the local XTun machine's LAN IP. XTun does not configure these\n"
           "settings. Omit routes/local_networks for tunnel peer access only.\n"
-          "Windows clients can use full_tunnel=true (the Windows default);\n"
+          "Windows and macOS clients can use full_tunnel=true (default on Windows);\n"
           "the server then needs local_networks=0.0.0.0/0, IPv4 forwarding\n"
           "and NAT or return routing. See examples/ for Linux gateway hooks.\n"
           "Linux servers run in the background by default and log to server.log;\n"

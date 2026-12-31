@@ -405,6 +405,7 @@ void xt_device_close(XtDevice *d) {
 #include <sys/uio.h>
 #include <net/route.h>
 #include <net/if_utun.h>
+#include <SystemConfiguration/SystemConfiguration.h>
 #else
 #include <sys/syscall.h>
 #include <linux/if_tun.h>
@@ -417,6 +418,9 @@ struct XtDevice {
     char name[IFNAMSIZ];
 #ifdef __APPLE__
     uint32_t local;
+    SCDynamicStoreRef dns_store;
+    uint32_t endpoint, gateway;
+    int uplink;
 #endif
     XtRoute routes[XT_MAX_ROUTES];
     unsigned route_count;
@@ -480,20 +484,19 @@ static struct sockaddr_in ipv4_address(uint32_t ip) {
     return a;
 }
 
-static int route_change(XtDevice *d, const XtRoute *r, int add) {
-    /* A directly connected route uses the interface's local IP as gateway. */
+static int mac_route(int index, uint32_t gateway, int via, const XtRoute *r, int add) {
     struct {
         struct rt_msghdr header;
         struct sockaddr_in dst, gateway, mask;
     } msg = {0};
     msg.header.rtm_version = RTM_VERSION;
     msg.header.rtm_type = add ? RTM_ADD : RTM_DELETE;
-    msg.header.rtm_index = d->index;
-    msg.header.rtm_flags = RTF_UP | RTF_STATIC;
+    msg.header.rtm_index = index;
+    msg.header.rtm_flags = RTF_UP | RTF_STATIC | (via ? RTF_GATEWAY : 0);
     msg.header.rtm_addrs = RTA_DST | RTA_GATEWAY;
     msg.header.rtm_msglen = sizeof(msg);
     msg.dst = ipv4_address(r->network);
-    msg.gateway = ipv4_address(d->local);
+    msg.gateway = ipv4_address(gateway);
     if (r->prefix == 32) {
         msg.header.rtm_flags |= RTF_HOST;
         msg.header.rtm_msglen -= sizeof(msg.mask);
@@ -509,6 +512,91 @@ static int route_change(XtDevice *d, const XtRoute *r, int add) {
     errno = saved;
     return ok;
 }
+
+static int route_change(XtDevice *d, const XtRoute *r, int add) {
+    return mac_route(d->index, d->local, 0, r, add);
+}
+
+typedef struct { int index, host; uint32_t gateway; } MacPath;
+
+/* Darwin packs routing socket addresses on 4-byte boundaries, even on LP64. */
+static int mac_lookup(uint32_t ip, MacPath *path) {
+    struct { struct rt_msghdr h; struct sockaddr_in dst; } req = {0};
+    req.h.rtm_msglen = sizeof(req);
+    req.h.rtm_version = RTM_VERSION;
+    req.h.rtm_type = RTM_GET;
+    req.h.rtm_seq = 1;
+    req.h.rtm_addrs = RTA_DST;
+    req.dst = ipv4_address(ip);
+    int fd = socket(PF_ROUTE, SOCK_RAW, 0);
+    if (fd < 0) return 0;
+    struct timeval timeout = {2, 0};
+    int ok = 0;
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) ||
+        write(fd, &req, sizeof(req)) != sizeof(req)) goto done;
+    for (int i = 0; i < 128; ++i) {
+        unsigned char buf[4096];
+        struct rt_msghdr h;
+        ssize_t n = read(fd, buf, sizeof(buf));
+        if (n < 0) goto done;
+        if ((size_t)n < sizeof(h)) continue;
+        memcpy(&h, buf, sizeof(h));
+        if (h.rtm_type != RTM_GET || h.rtm_pid != getpid() || h.rtm_seq != 1) continue;
+        if (h.rtm_errno) { errno = h.rtm_errno; goto done; }
+        errno = ENETUNREACH;
+        if (!h.rtm_index || (h.rtm_flags & (RTF_REJECT | RTF_BLACKHOLE)) ||
+            h.rtm_msglen > n || h.rtm_msglen < sizeof(h)) goto done;
+        *path = (MacPath){h.rtm_index, !!(h.rtm_flags & RTF_HOST), 0};
+        if (h.rtm_flags & RTF_GATEWAY) {
+            if (!(h.rtm_addrs & RTA_DST) || !(h.rtm_addrs & RTA_GATEWAY) ||
+                h.rtm_msglen <= sizeof(h)) goto done;
+            size_t off = sizeof(h) + ((buf[sizeof(h)] + 3u) & ~3u);
+            struct sockaddr_in gw;
+            if (off + sizeof(gw) > h.rtm_msglen) goto done;
+            memcpy(&gw, buf + off, sizeof(gw));
+            if (gw.sin_family != AF_INET || gw.sin_len < sizeof(gw)) goto done;
+            path->gateway = ntohl(gw.sin_addr.s_addr);
+        }
+        ok = 1;
+        goto done;
+    }
+    errno = ETIMEDOUT;
+done:
+    {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+    }
+    return ok;
+}
+
+/* Temporary values belong to this session and disappear when it closes. */
+static int mac_dns(XtDevice *d, uint32_t ip) {
+    struct sockaddr_in address = ipv4_address(ip);
+    char text[INET_ADDRSTRLEN];
+    if (!inet_ntop(AF_INET, &address.sin_addr, text, sizeof(text))) return 0;
+    d->dns_store = SCDynamicStoreCreate(NULL, CFSTR("XTun"), NULL, NULL);
+    if (!d->dns_store) return 0;
+    CFStringRef key = CFStringCreateWithFormat(NULL, NULL,
+        CFSTR("State:/Network/Service/XTun-%d-%d/DNS"), getpid(), d->index);
+    CFStringRef server = CFStringCreateWithCString(NULL, text, kCFStringEncodingASCII);
+    const void *servers[] = {server}, *domains[] = {CFSTR("")};
+    CFArrayRef addresses = server ? CFArrayCreate(NULL, servers, 1, &kCFTypeArrayCallBacks) : NULL;
+    CFArrayRef match = CFArrayCreate(NULL, domains, 1, &kCFTypeArrayCallBacks);
+    const void *keys[] = {kSCPropNetDNSServerAddresses, kSCPropNetDNSSupplementalMatchDomains};
+    const void *values[] = {addresses, match};
+    CFDictionaryRef dns = addresses && match ? CFDictionaryCreate(NULL, keys, values, 2,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
+    int ok = key && dns && SCDynamicStoreAddTemporaryValue(d->dns_store, key, dns);
+    if (dns) CFRelease(dns);
+    if (match) CFRelease(match);
+    if (addresses) CFRelease(addresses);
+    if (server) CFRelease(server);
+    if (key) CFRelease(key);
+    return ok;
+}
+
+#include "mac_routes.inl"
 
 XtDevice *xt_device_open(const XtConfig *c, char error[256]) {
     XtDevice *d = calloc(1, sizeof(*d));
@@ -621,6 +709,9 @@ bad:
 }
 #endif
 int xt_device_routes(XtDevice *d, const XtConfig *c, char error[256]) {
+#ifdef __APPLE__
+    if (c->full_tunnel) return mac_full_routes(d, c, error);
+#endif
     for (unsigned i = 0; i < c->route_count; ++i) {
 #ifdef __APPLE__
         /* SIOCAIFADDR creates the point-to-point peer host route. */
@@ -674,7 +765,11 @@ int xt_device_set_mtu(XtDevice *d, unsigned mtu, char error[256]) {
 XtDeviceStats xt_device_stats(XtDevice *d) { (void)d; return (XtDeviceStats){0}; }
 void xt_device_close(XtDevice *d) {
     if (!d) return;
+#ifdef __APPLE__
+    mac_remove_routes(d);
+#else
     for (unsigned i = 0; i < d->route_count; ++i) (void)route_change(d, &d->routes[i], 0);
+#endif
     if (d->fd >= 0) close(d->fd); /* nonpersistent TUN disappears */
     free(d);
 }

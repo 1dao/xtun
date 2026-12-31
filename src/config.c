@@ -127,7 +127,7 @@ static int read_fields(XtConfig *c, const char *tag) {
         else if (!strcmp(full, "false") || !strcmp(full, "0")) c->full_tunnel = 0;
         else return 0;
     }
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__APPLE__)
     if (c->full_tunnel || xt_cfg_value(tag, "dns")) {
         fputs("This platform supports split routing only. Set full_tunnel=false "
               "and omit dns. Only the peer and configured routes use the tunnel.\n", stderr);

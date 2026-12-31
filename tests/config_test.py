@@ -1,5 +1,6 @@
 """CLI validation, no sockets/adapters/routes. Works on Windows and Linux."""
 import os
+import sys
 from pathlib import Path
 import subprocess
 import tempfile
@@ -66,8 +67,9 @@ def main():
         check({"PostUp":"touch hook-ran; false","PostDown":"touch hook-ran"},not windows,"server")
         check({"PostUp":"touch hook-ran"},False)
         assert not (folder/"hook-ran").exists()
-        check({"full_tunnel":True},windows)
-        check({"full_tunnel":True,"dns":"1.1.1.1"},windows)
+        full_supported = windows or sys.platform == "darwin"
+        check({"full_tunnel":True},full_supported)
+        check({"full_tunnel":True,"dns":"1.1.1.1"},full_supported)
         check({"full_tunnel":True,"dns":"192.0.2.2"},False)
         check({"full_tunnel":True,"peer_address":"192.0.2.2"},False)
         check({"full_tunnel":True,"routes":["198.19.0.0/24"]},False)

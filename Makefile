@@ -33,12 +33,13 @@ else
 ifeq ($(shell uname -s),Darwin)
 CC = clang
 BUILD ?= build/macos
+LDLIBS += -framework SystemConfiguration -framework CoreFoundation
 PLATFORM_TEST = $(BIN_DIR)/platform_macos_test
 MAC_GUI_TEST = $(BIN_DIR)/gui_macos_test
 XUI_LIB = 3rd/xui/bin/libxui_window.a
 XUI_FRAMEWORKS = -framework AppKit -framework MetalKit -framework Metal -framework CoreText \
 	-framework CoreGraphics -framework ImageIO -framework QuartzCore
-$(BIN_DIR)/platform_macos_test: tests/platform_macos_test.c src/platform.c src/xtun.h
+$(BIN_DIR)/platform_macos_test: tests/platform_macos_test.c src/platform.c src/mac_routes.inl src/xtun.h
 	@mkdir -p $(BIN_DIR)
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(LDFLAGS) $< $(LDLIBS) -o $@
 else

@@ -8,8 +8,8 @@ not interoperate with WireGuard.
 ## Current scope
 
 - Windows 10/11 x64, Linux x64 and macOS CLI/desktop GUI support, one adapter per process and up to 16 clients per server.
-- IPv4 full tunneling by default on Windows clients, with configurable split routes
-  and optional per-adapter DNS on Windows clients.
+- IPv4 full tunneling and optional DNS on Windows and macOS clients.
+  Windows defaults to full routing and macOS defaults to split routing.
 - DTLS 1.2 restricted to ECDHE-PSK with ChaCha20-Poly1305 and X25519.
 - A unique, random 32-byte PSK and a matching identity (default `xtun_client`).
 - Automatically negotiated inner MTU, authenticated parameter exchange, bounded receive and
@@ -205,8 +205,9 @@ sudo ./bin/xtun_xui
 
 Without root the window still opens for viewing and profile management, but
 connecting is disabled and the status area asks you to run as administrator.
-macOS clients support split routing only: configure tagged profiles with
-`full_tunnel=false` (or omit it) and omit `dns`. Keep `client.cfg` in a
+For full IPv4 routing in the macOS editor, set `full_tunnel=true`, remove
+`routes` and optionally set `dns=1.1.1.1`. In a tagged file, prefix both
+keys with the profile tag. Split routing is the default. Keep `client.cfg` in a
 directory writable by your user; when started with `sudo`, the GUI preserves an
 existing file's owner and creates a new file owned by
 the directory owner. Saved profiles use mode `0600` to protect the PSK.
@@ -425,18 +426,22 @@ script that tries several operations should return failure if any fail.
 IPv4 forwarding is still a system setting. The Linux integration test
 demonstrates these operations inside isolated network namespaces.
 
-Windows clients default to `full_tunnel=true`; omit `routes` for this mode.
-Set `full_tunnel=false` explicitly to use split routes. Linux and macOS clients
+Windows clients default to `full_tunnel=true`. macOS clients opt in with the
+same setting. Omit `routes` for this mode. Linux clients
 and all servers only support `false`. Keep `bind` unset or set to `0.0.0.0`. On the Linux server
 set `local_networks=0.0.0.0/0` to authorize forwarding to arbitrary
 IPv4 destinations and receiving their replies. Configure Linux IP forwarding
 and NAT (or return routing) separately. The server still authorizes the
 client's tunnel source address through `routes` and the automatic peer /32.
 
-After peer authentication, the client preserves an IPv4 /32 route for the
-server endpoint on its original interface, then installs two /1 routes on
-Wintun. Existing more-specific routes, including local subnets, can still
-take precedence. Optional `dns=1.1.1.1` sets one IPv4 DNS server on
+After peer authentication, the client preserves the server's original path
+with a host route when needed and installs two /1 routes on Wintun or utun.
+Existing more-specific routes, including local subnets, can still take
+precedence. On macOS, optional `dns=1.1.1.1` registers a temporary resolver
+after checking that its IPv4 address routes through utun. Check `scutil --dns`
+and `route -n get 1.1.1.1` while connected. Check that the endpoint still
+uses the original interface and verify cleanup after disconnecting.
+On Windows, the same setting selects one IPv4 DNS server on
 the Wintun adapter (Windows 10 build 19041 or later). Choose a DNS address
 routed through Wintun. The adapter and its DNS settings are removed on normal
 exit, and startup failures roll back routes created by XTun. IPv6 and
