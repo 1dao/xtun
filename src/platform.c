@@ -517,7 +517,7 @@ static int route_change(XtDevice *d, const XtRoute *r, int add) {
     return mac_route(d->index, d->local, 0, r, add);
 }
 
-typedef struct { int index, host; uint32_t gateway; } MacPath;
+typedef struct { int index, host; uint32_t gateway; int cloned; } MacPath;
 
 /* Darwin packs routing socket addresses on 4-byte boundaries, even on LP64. */
 static int mac_lookup(uint32_t ip, MacPath *path) {
@@ -546,7 +546,8 @@ static int mac_lookup(uint32_t ip, MacPath *path) {
         errno = ENETUNREACH;
         if (!h.rtm_index || (h.rtm_flags & (RTF_REJECT | RTF_BLACKHOLE)) ||
             h.rtm_msglen > n || h.rtm_msglen < sizeof(h)) goto done;
-        *path = (MacPath){h.rtm_index, !!(h.rtm_flags & RTF_HOST), 0};
+        *path = (MacPath){h.rtm_index, !!(h.rtm_flags & RTF_HOST), 0,
+                          !!(h.rtm_flags & RTF_WASCLONED)};
         if (h.rtm_flags & RTF_GATEWAY) {
             if (!(h.rtm_addrs & RTA_DST) || !(h.rtm_addrs & RTA_GATEWAY) ||
                 h.rtm_msglen <= sizeof(h)) goto done;
@@ -570,29 +571,77 @@ done:
     return ok;
 }
 
-/* Temporary values belong to this session and disappear when it closes. */
+static CFDictionaryRef mac_dict(const void **keys, const void **values, CFIndex count) {
+    return CFDictionaryCreate(NULL, keys, values, count,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+}
+
+static int mac_store_add(XtDevice *d, CFStringRef suffix, CFDictionaryRef dict) {
+    CFStringRef key;
+    int ok;
+    if (!dict) return 0;
+    key = CFStringCreateWithFormat(NULL, NULL,
+        CFSTR("State:/Network/Service/XTun-%d-%d/%@"), getpid(), d->index, suffix);
+    ok = key && SCDynamicStoreAddTemporaryValue(d->dns_store, key, dict);
+    if (key) CFRelease(key);
+    return ok;
+}
+
+/* Temporary values belong to this session and disappear when it closes.
+   configd ignores a DNS-only synthetic service, so publish IPv4 as well. */
 static int mac_dns(XtDevice *d, uint32_t ip) {
-    struct sockaddr_in address = ipv4_address(ip);
-    char text[INET_ADDRSTRLEN];
-    if (!inet_ntop(AF_INET, &address.sin_addr, text, sizeof(text))) return 0;
+    struct sockaddr_in dns_addr = ipv4_address(ip), local_addr = ipv4_address(d->local);
+    char dns_text[INET_ADDRSTRLEN], local_text[INET_ADDRSTRLEN];
+    CFStringRef dns_ip = NULL, local_ip = NULL, iface = NULL;
+    CFStringRef mask = CFSTR("255.255.255.255"), catch_all = CFSTR("");
+    CFArrayRef dns_list = NULL, match = NULL, local_list = NULL, masks = NULL;
+    CFDictionaryRef service = NULL, ipv4 = NULL, dns = NULL;
+    CFNumberRef order = NULL;
+    int search = 1, ok = 0;
+    if (!inet_ntop(AF_INET, &dns_addr.sin_addr, dns_text, sizeof(dns_text)) ||
+        !inet_ntop(AF_INET, &local_addr.sin_addr, local_text, sizeof(local_text))) return 0;
     d->dns_store = SCDynamicStoreCreate(NULL, CFSTR("XTun"), NULL, NULL);
     if (!d->dns_store) return 0;
-    CFStringRef key = CFStringCreateWithFormat(NULL, NULL,
-        CFSTR("State:/Network/Service/XTun-%d-%d/DNS"), getpid(), d->index);
-    CFStringRef server = CFStringCreateWithCString(NULL, text, kCFStringEncodingASCII);
-    const void *servers[] = {server}, *domains[] = {CFSTR("")};
-    CFArrayRef addresses = server ? CFArrayCreate(NULL, servers, 1, &kCFTypeArrayCallBacks) : NULL;
-    CFArrayRef match = CFArrayCreate(NULL, domains, 1, &kCFTypeArrayCallBacks);
-    const void *keys[] = {kSCPropNetDNSServerAddresses, kSCPropNetDNSSupplementalMatchDomains};
-    const void *values[] = {addresses, match};
-    CFDictionaryRef dns = addresses && match ? CFDictionaryCreate(NULL, keys, values, 2,
-        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks) : NULL;
-    int ok = key && dns && SCDynamicStoreAddTemporaryValue(d->dns_store, key, dns);
+    dns_ip = CFStringCreateWithCString(NULL, dns_text, kCFStringEncodingASCII);
+    local_ip = CFStringCreateWithCString(NULL, local_text, kCFStringEncodingASCII);
+    iface = CFStringCreateWithCString(NULL, d->name, kCFStringEncodingASCII);
+    dns_list = dns_ip ? CFArrayCreate(NULL, (const void **)&dns_ip, 1, &kCFTypeArrayCallBacks) : NULL;
+    match = CFArrayCreate(NULL, (const void **)&catch_all, 1, &kCFTypeArrayCallBacks);
+    local_list = local_ip ? CFArrayCreate(NULL, (const void **)&local_ip, 1, &kCFTypeArrayCallBacks) : NULL;
+    masks = CFArrayCreate(NULL, (const void **)&mask, 1, &kCFTypeArrayCallBacks);
+    order = CFNumberCreate(NULL, kCFNumberIntType, &search);
+    if (dns_list && match && local_list && masks && iface && order) {
+        /* The public SDK omits the PrimaryRank schema constants. */
+        const void *service_keys[] = {CFSTR("PrimaryRank")};
+        const void *service_vals[] = {CFSTR("Never")};
+        const void *ipv4_keys[] = {kSCPropNetIPv4Addresses, kSCPropNetIPv4SubnetMasks,
+            kSCPropNetIPv4Router, kSCPropInterfaceName};
+        const void *ipv4_vals[] = {local_list, masks, local_ip, iface};
+        const void *dns_keys[] = {kSCPropNetDNSServerAddresses, kSCPropNetDNSSupplementalMatchDomains,
+            kSCPropNetDNSSearchOrder};
+        const void *dns_vals[] = {dns_list, match, order};
+        service = mac_dict(service_keys, service_vals, 1);
+        ipv4 = mac_dict(ipv4_keys, ipv4_vals, 4);
+        dns = mac_dict(dns_keys, dns_vals, 3);
+        ok = mac_store_add(d, CFSTR("Service"), service) &&
+             mac_store_add(d, CFSTR("IPv4"), ipv4) &&
+             mac_store_add(d, CFSTR("DNS"), dns);
+    }
     if (dns) CFRelease(dns);
+    if (ipv4) CFRelease(ipv4);
+    if (service) CFRelease(service);
+    if (order) CFRelease(order);
+    if (masks) CFRelease(masks);
+    if (local_list) CFRelease(local_list);
     if (match) CFRelease(match);
-    if (addresses) CFRelease(addresses);
-    if (server) CFRelease(server);
-    if (key) CFRelease(key);
+    if (dns_list) CFRelease(dns_list);
+    if (iface) CFRelease(iface);
+    if (local_ip) CFRelease(local_ip);
+    if (dns_ip) CFRelease(dns_ip);
+    if (!ok) {
+        CFRelease(d->dns_store);
+        d->dns_store = NULL;
+    }
     return ok;
 }
 

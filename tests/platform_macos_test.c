@@ -41,23 +41,27 @@ static void test_frames(void) {
    substitutes so rollback can also be tested on non-Darwin hosts. */
 typedef struct {
     int index, uplink;
+    char name[16];
     uint32_t endpoint, gateway;
     XtRoute routes[XT_MAX_ROUTES];
     unsigned route_count;
     void *dns_store;
 } FakeDevice;
-typedef struct { int index, host; uint32_t gateway; } FakePath;
-static int fail_step, existing, host_owned, halves, dns_live;
+typedef struct { int index, host; uint32_t gateway; int cloned; } FakePath;
+static int fail_step, existing, cloned, host_owned, halves, dns_live;
 static int lookup(uint32_t ip, FakePath *p) {
-    *p = (FakePath){2, existing || host_owned, 42};
+    /* Protocol-cloned host routes disappear once a covering /1 is installed. */
+    int live_clone = cloned && !existing && !host_owned && halves < 2;
+    *p = (FakePath){2, existing || host_owned || live_clone, 42, live_clone};
     if (ip == 9) p->index = fail_step == 5 ? 2 : 7;
     else if (halves == 2 && fail_step == 4) p->index = 7;
     return 1;
 }
 static int bypass(int index, uint32_t gateway, int via, const XtRoute *r, int add) {
     assert(index == 2 && gateway == 42 && via && r->prefix == 32 && r->network == 8);
-    assert(!existing && host_owned != add);
-    if (add && fail_step == 1) { errno = EEXIST; return 0; }
+    if (add && (existing || fail_step == 7)) { errno = EEXIST; return 0; }
+    assert(host_owned != add);
+    if (add && fail_step == 1) { errno = EIO; return 0; }
     host_owned = add;
     return 1;
 }
@@ -91,17 +95,21 @@ int main(void) {
 #endif
     XtConfig cfg = {.endpoint_address = 8, .dns_address = 9};
     for (existing = 0; existing <= 1; ++existing) {
-        for (fail_step = 0; fail_step <= 6; ++fail_step) {
-            FakeDevice d = {.index = 7};
-            char error[256] = {0};
-            int ok = test_install(&d, &cfg, error);
-            assert(ok == (!fail_step || (existing && fail_step == 1)));
-            if (ok) {
-                assert(halves == 2 && dns_live && host_owned == !existing);
+        for (cloned = 0; cloned <= 1; ++cloned) {
+            if (existing && cloned) continue;
+            for (fail_step = 0; fail_step <= 7; ++fail_step) {
+                FakeDevice d = {.index = 7};
+                char error[256] = {0};
+                int ok = test_install(&d, &cfg, error);
+                assert(ok == (!fail_step || (existing && (fail_step == 1 || fail_step == 7))));
+                if (!existing && fail_step == 7) assert(strstr(error, "conflicting route"));
+                if (ok) {
+                    assert(halves == 2 && dns_live && host_owned == !existing);
+                    test_remove(&d);
+                } else assert(error[0]);
+                assert(!halves && !host_owned && !dns_live && !d.route_count);
                 test_remove(&d);
-            } else assert(error[0]);
-            assert(!halves && !host_owned && !dns_live && !d.route_count);
-            test_remove(&d);
+            }
         }
     }
     puts("PASS macOS full routing, existing endpoint preservation and rollback");
